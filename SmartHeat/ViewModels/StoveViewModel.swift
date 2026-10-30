@@ -948,7 +948,7 @@ class StoveViewModel: ObservableObject {
     }
     
     private func loadSavedData() {
-        if let savedToken = UserDefaults.standard.string(forKey: "cloud_token") {
+        if let savedToken = KeychainService.shared.load(key: "cloud_token") ?? UserDefaults.standard.string(forKey: "cloud_token") {
             authService.token = savedToken
             authService.isAuthenticated = true
         }
@@ -964,6 +964,7 @@ class StoveViewModel: ObservableObject {
         self.activeError = nil
         KeychainService.shared.remove(key: "cloud_email")
         KeychainService.shared.remove(key: "cloud_password")
+        KeychainService.shared.remove(key: "cloud_token")
         UserDefaults.standard.removeObject(forKey: "cloud_token")
         UserDefaults.standard.set(false, forKey: "has_saved_account")
     }

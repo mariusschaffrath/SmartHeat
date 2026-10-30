@@ -94,6 +94,10 @@ class AuthService: ObservableObject {
                     self.token = token
                     self.isAuthenticated = true
                     self.activeError = nil
+                    
+                    // Secure token storage in Keychain (OWASP A02: Cryptographic Failures prevention)
+                    // with backwards compatibility fallback for App Intents and extensions
+                    KeychainService.shared.save(token, key: "cloud_token")
                     UserDefaults.standard.set(token, forKey: "cloud_token")
                     
                     // Safely attempt device fetch without breaking valid token login
@@ -169,11 +173,13 @@ class AuthService: ObservableObject {
         self.activeError = nil
     }
     
+    /// Clears the authentication state and removes bearer tokens from both Keychain and UserDefaults.
     func logout() {
         self.token = nil
         self.isAuthenticated = false
         self.devices = []
         self.activeError = nil
+        KeychainService.shared.remove(key: "cloud_token")
         UserDefaults.standard.removeObject(forKey: "cloud_token")
     }
 }
