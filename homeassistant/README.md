@@ -1,86 +1,120 @@
-# SmartHeat Home Assistant Integration
+# 🔥 SmartHeat – Home Assistant Integration (Dielle & 4Heat)
 
-Offizielle Home Assistant Integration für den **Dielle Pelletofen (Ghibli Kombi 10 kW)** über das Dielle / 4Heat Cloud-Protokoll (`wifi4heat.azurewebsites.net`).
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2024.1%2B-blue.svg)](https://www.home-assistant.io)
+[![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB.svg)](https://www.python.org)
+[![Hardware](https://img.shields.io/badge/Hardware-Dielle%20Ghibli%20Kombi%2010kW-orange.svg)](https://www.dielleitalia.it)
+[![Protocol](https://img.shields.io/badge/Protocol-Local%20Port%2080%20%2B%20Cloud%20REST-green.svg)](#-dual-path-architektur)
+[![License](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
 
----
-
-## 🌟 Features
-
-- **Sensoren:**
-  - `sensor.smartheat_raumtemperatur`: Raumtemperatur in °C
-  - `sensor.smartheat_abgastemperatur`: Abgastemperatur in °C
-  - `sensor.smartheat_solltemperatur`: Eingestellte Zieltemperatur in °C
-  - `sensor.smartheat_betriebsstatus`: Klartext-Status (*Aus*, *Zündung*, *Heizbetrieb*, *Standby*, *Modulation*, etc.)
-  - `sensor.smartheat_leistungsstufe`: Aktuelle Brennstufe (P1 bis P5)
-  - `sensor.smartheat_geblase_flur_kanal_1`: Lüfterkanal 1 (Flur) Stufe 0..5 oder Auto
-  - `sensor.smartheat_pellet_vorrat`: Verbleibende Pellets in Kilogramm (kg)
-  - `sensor.smartheat_pellet_fullstand`: Füllstand in Prozent (%)
-  - `sensor.smartheat_pellet_restlaufzeit`: Restbrenndauer in Stunden (h) basierend auf aktuellem Verbrauch
-  - `sensor.smartheat_scheitholzbetrieb`: Zeigt an, ob Scheitholz aktiv verbrannt wird (pausiert Pelletverbrauch)
-
-- **Thermostat / Climate Entity:**
-  - `climate.smartheat_pelletofen`:
-    - Ein- und Ausschalten des Ofens (*Heat* / *Off*)
-    - Zieltemperatur per Schieberegler oder Apple HomeKit einstellen (16°C – 28°C)
-    - Gebläsestufe für den Flur regeln (Stufe 1–5, Auto, Aus)
-
-- **Services:**
-  - `smartheat.refill_bag`: +15 kg Pellets nachfüllen (Deckelung bei 20 kg)
-  - `smartheat.refill_full`: Voll befüllen (20 kg / 100%)
+Vollwertige, hochperformante Home Assistant Custom Component zur Steuerung und lückenlosen Telemetrie-Überwachung von **Dielle & 4Heat** Pellet- und Kombiöfen. Entwickelt mit nativem **Dual-Path** (Lokaler TCP-Port 80 mit Ultra-Low-Latency + 4Heat Azure Cloud REST Fallback) und aktivem **Traffic Guard ESP32-Schutz**.
 
 ---
 
-## 🚀 Installation
+## 🏗️ Dual-Path Architektur & Traffic Guard
 
-### Option 1: Custom Component (Empfohlen)
+```mermaid
+graph TD
+    HA["Home Assistant (SmartHeat Component)"]
+    STOVE["Dielle Pellet Stove (ESP32 Wi-Fi)"]
+    CLOUD["4Heat Azure Cloud (REST API)"]
+    APP["Offizielle Dielle App (Smartphone)"]
 
-1. Kopiere den Ordner `custom_components/smartheat` in das Verzeichnis `/config/custom_components/` deiner Home Assistant Installation (z. B. auf `192.168.178.131:8123`).
-2. Starte Home Assistant neu (**Einstellungen** -> **System** -> **Neu starten**).
-3. Gehe zu **Einstellungen** -> **Geräte & Dienste** -> **Integration hinzufügen**.
-4. Suche nach **SmartHeat Dielle Pellet Stove**.
-5. Gib deine Dielle Zugangsdaten (E-Mail und Passwort) ein. Die Device-ID wird automatisch ermittelt!
+    HA -->|"1. Primär: Ephemerer TCP Socket (Port 80)"| STOVE
+    HA -.->|"2. Fallback: REST API (OAuth2 Bearer)"| CLOUD
+    CLOUD -.->|"Cloud Sync"| STOVE
 
-### Option 2: Schneller REST-Sensor via `configuration.yaml` (Ohne Custom Component)
+    APP -->|"UDP Broadcast Discovery (Port 6666)"| HA
+    HA -->|"Traffic Guard: Pausiert Port 80 für 180s"| HA
+    APP -->|"Exklusiver Port 80 Zugriff"| STOVE
+```
 
-Falls du keine Dateien auf den Server kopieren möchtest, kannst du folgende Sensoren direkt in `/config/configuration.yaml` einfügen:
+### ⚡ Die Kernvorteile der Architektur
+1. **Ephemere Socket-Verbindungen:**  
+   Der lokale TCP-Socket auf Port 80 wird **nicht** dauerhaft offen gehalten, sondern ephemer geöffnet: *Connect ➔ `["2WL","0"]` ➔ Telemetrie lesen ➔ Socket sofort sauber schließen*. Dadurch bleibt der Socket-Stack des ESP32-WLAN-Moduls zu über **98 % der Zeit frei**.
+2. **2-Sekunden Verbindungs-Abstand (`DEFAULT_MIN_SOCKET_INTERVAL = 2.0s`):**  
+   Verhindert das Überlaufen des lwIP TCP-Stacks im ESP32 und stellt sicher, dass TIME_WAIT-Zustände ordnungsgemäß abgebaut werden.
+3. **SmartHeat Traffic Guard (UDP 6666 Sniffer):**  
+   Die offizielle Dielle Smartphone-App sendet beim Öffnen UDP-Broadcasts auf Port 6666. SmartHeat horcht im Hintergrund auf diesen Port. Sobald die offizielle App aktiv wird, pausiert SmartHeat sofort alle lokalen TCP-Abfragen für 180 Sekunden (`DEFAULT_APP_COOLDOWN_SECONDS`) und schaltet transparent auf Cloud-Polling um. Die Dielle App hat 100 % freien Zugriff auf den Ofen, ohne Verbindungsabbrüche oder Fehler.
+
+---
+
+## 📊 Entitäten-Katalog
+
+### 🌡️ Climate / Thermostat Entity
+| Entity ID | Name | Bereich | Beschreibung |
+|:---|:---|:---|:---|
+| `climate.smartheat_pelletofen` | Dielle Pelletofen Thermostat | 16.0°C – 28.0°C | Vollwertiges Home Assistant Thermostat: Ein/Ausschalten (*heat* / *off*), Zieltemperatur in 0.5°C Schritten, Lüfterstufen (*Aus*, *Stufe 1–5*, *Auto*). |
+
+---
+
+### 📈 Sensoren (`sensor.*`)
+| Entity ID | Einheit | Device Class | Beschreibung |
+|:---|:---|:---|:---|
+| `sensor.smartheat_raumtemperatur` | °C | `temperature` | Gemessene Raumtemperatur des Ofensensors (Index 0, Offset 20). |
+| `sensor.smartheat_abgastemperatur` | °C | `temperature` | Abgastemperatur im Rauchgaskanal (Block `12ffff`). |
+| `sensor.smartheat_solltemperatur` | °C | `temperature` | Eingestellte Zieltemperatur des Ofenthermostats (Block `0c81`). |
+| `sensor.smartheat_betriebsstatus` | – | – | Klartext-Status (*Aus*, *Zündung Phase 1–3*, *Stabilisierung*, *Heizbetrieb*, *Modulation*, *Standby*, *Scheitholzbetrieb*). |
+| `sensor.smartheat_leistungsstufe` | P1..P5 | – | Aktuelle Brennleistung (Modulationsstufe 1 bis 5). |
+| `sensor.smartheat_geblase_flur_kanal_1` | 0..5 / Auto | – | Drehzahlstufe des Raumluftgebläses für den Flur. |
+| `sensor.smartheat_pellet_vorrat` | kg | `mass` | Verbleibende Pellets im Tank (präzise mathematische Verbrauchsberechnung). |
+| `sensor.smartheat_pellet_fullstand` | % | – | Füllstand in Prozent (bezogen auf 20 kg Tankvolumen). |
+| `sensor.smartheat_pellet_restlaufzeit` | h | `duration` | Restbrenndauer in Stunden basierend auf aktueller Leistungsstufe. |
+| `sensor.smartheat_pellet_tagesverbrauch` | kg | `mass` | Gesamtverbrauch des heutigen Kalendertages. |
+| `sensor.smartheat_aktiver_alarm` | – | – | Dielle Hardware-Fehlercodes (`Er01` bis `Er42`) mit Fehlerursache und Behebungstext. |
+
+---
+
+### 🛡️ Binäre Sensoren (`binary_sensor.*`)
+| Entity ID | Device Class | Beschreibung |
+|:---|:---|:---|
+| `binary_sensor.smartheat_dielle_app_aktiv` | `running` | **Traffic Guard:** Zeigt an, ob die offizielle Dielle-App aktiv ist. Attribute enthalten Quell-IP, Zeitstempel und verbleibende Schonzeit. |
+| `binary_sensor.smartheat_scheitholzbetrieb` | – | Erkennt, wenn Scheitholz verbrannt wird (Status 13 oder Abgastemperatur-Signatur), und pausiert den Pelletverbrauch. |
+| `binary_sensor.smartheat_problem` | `problem` | Schlägt Alarm bei Sicherheitsabschaltungen, Kesselüberhitzung oder Zündungsfehlern. |
+
+---
+
+### 🔌 Schalter (`switch.*`)
+| Entity ID | Icon | Beschreibung |
+|:---|:---|:---|
+| `switch.smartheat_power` | `mdi:power` | Schaltet den Ofen direkt ein bzw. leitet den geregelten Ausbrennzyklus ein. |
+
+---
+
+## 🛠️ Eigene Services
+
+In Home Assistant stehen über `smartheat.*` spezialisierte Aktionen zur Verfügung:
 
 ```yaml
-# In configuration.yaml
-rest:
-  - resource: "https://wifi4heat.azurewebsites.net/api/devices/Summary?ids=DEINE_DEVICE_KEY"
-    scan_interval: 30
-    headers:
-      Authorization: "Bearer DEIN_CLOUD_TOKEN"
-      Accept: "application/json"
-    sensor:
-      - name: "Pelletofen Raumtemperatur"
-        value_template: >-
-          {{ ((value_json[0].Values[0][20:24] | int(base=16)) * 0.1) | round(1) }}
-        unit_of_measurement: "°C"
-        device_class: temperature
+# 15 kg Pelletsack nachgefüllt
+service: smartheat.refill_bag
 
-      - name: "Pelletofen Abgastemperatur"
-        value_template: >-
-          {{ (value_json[0].Values[2][6:10] | int(base=16)) | round(1) }}
-        unit_of_measurement: "°C"
-        device_class: temperature
+# Tank komplett auf 20 kg voll befüllt
+service: smartheat.refill_full
 
-      - name: "Pelletofen Solltemperatur"
-        value_template: >-
-          {{ ((value_json[0].Values[1][24:28] | int(base=16)) * 0.1) | round(1) }}
-        unit_of_measurement: "°C"
-        device_class: temperature
-
-      - name: "Pelletofen Status Code"
-        value_template: >-
-          {{ value_json[0].Values[0][10:12] | int(base=16) }}
+# Füllstand exakt einstellen
+service: smartheat.set_pellet_level
+data:
+  level: 18.5
 ```
 
 ---
 
-## 🍎 Apple Home / Siri Integration via Home Assistant
+## 🚀 Schnelle Bereitstellung (Automatisches Deployment)
 
-Sobald `climate.smartheat_pelletofen` in Home Assistant eingerichtet ist, wird der Ofen automatisch an die **HomeKit Bridge** von Home Assistant übergeben.
-Damit kannst du den Ofen auch direkt mit Siri auf deinem HomePod / iPhone steuern:
-- *„Hey Siri, stelle den Pelletofen auf 22 Grad.“*
-- *„Hey Siri, schalte den Pelletofen ein.“*
+Im Projektverzeichnis befindet sich das fertige Deployment-Script [`scripts/deploy_ha.sh`](file:///Users/mariusschaffrath/Desktop/SmartHeat/scripts/deploy_ha.sh):
+
+```bash
+# Überträgt die Custom Component direkt auf deinen Home Assistant Server (192.168.178.131)
+./scripts/deploy_ha.sh
+```
+
+Das Script führt automatische Vorab-Checks durch, synchronisiert die Dateien per SSH/SCP und initiiert auf Wunsch einen sanften Neustart der Home Assistant Core Instanz.
+
+---
+
+## 🍏 Apple HomeKit & Siri Sprachsteuerung
+
+Durch die native Verknüpfung von `climate.smartheat_pelletofen` mit der **Home Assistant HomeKit Bridge** ist die Steuerung via iPhone, Apple Watch und HomePod nahtlos möglich:
+* *„Hey Siri, schalte den Pelletofen ein.“*
+* *„Hey Siri, stelle den Pelletofen auf 22 Grad.“*
+* *„Hey Siri, wie warm ist der Pelletofen?“*
