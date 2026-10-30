@@ -8,6 +8,8 @@ CONF_PORT = "port"
 CONF_DEVICE_ID = "device_id"
 CONF_BASE_URL = "base_url"
 CONF_CONNECTION_MODE = "connection_mode"
+CONF_SNIFFER_ENABLED = "sniffer_enabled"
+CONF_SNIFFER_PORT = "sniffer_port"
 
 MODE_LOCAL = "local"
 MODE_CLOUD = "cloud"
@@ -15,6 +17,9 @@ MODE_CLOUD = "cloud"
 DEFAULT_HOST = "192.168.178.188"
 DEFAULT_PORT = 80
 DEFAULT_BASE_URL = "https://wifi4heat.azurewebsites.net"
+DEFAULT_SNIFFER_PORT = 6666
+DEFAULT_APP_COOLDOWN_SECONDS = 180.0  # 3 Minuten Schonzeit für ESP32 nach Dielle-App-Aktivität
+DEFAULT_MIN_SOCKET_INTERVAL = 2.0     # Mindestens 2s Pause zwischen TCP-Verbindungen
 SCAN_INTERVAL = timedelta(seconds=30)
 
 # Dielle Status Codes

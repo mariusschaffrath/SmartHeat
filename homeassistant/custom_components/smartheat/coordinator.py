@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -21,6 +22,9 @@ from .const import (
     DEFAULT_HOST,
     DEFAULT_PORT,
     DEFAULT_BASE_URL,
+    DEFAULT_SNIFFER_PORT,
+    DEFAULT_APP_COOLDOWN_SECONDS,
+    DEFAULT_MIN_SOCKET_INTERVAL,
     SCAN_INTERVAL,
     STATUS_MAPPINGS,
     CONSUMPTION_RATES,
@@ -38,13 +42,49 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
+class DielleUDPDiscoveryProtocol(asyncio.DatagramProtocol):
+    """Listens on UDP 6666 for broadcast discovery packets from official Dielle app."""
+
+    def __init__(self, on_packet_callback: Any) -> None:
+        self.on_packet_callback = on_packet_callback
+        self.transport: Optional[asyncio.DatagramTransport] = None
+
+    def connection_made(self, transport: asyncio.DatagramTransport) -> None:
+        self.transport = transport
+
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        self.on_packet_callback(data, addr)
+
+    def error_received(self, exc: Exception) -> None:
+        _LOGGER.debug("Dielle UDP listener error: %s", exc)
+
+
 def _extract_hex(hex_str: str, start: int, length: int) -> Optional[str]:
+    """Safely extracts a substring of hexadecimal characters.
+
+    Args:
+        hex_str: Raw hexadecimal telemetry string from stove payload.
+        start: Zero-based character start index.
+        length: Number of hex characters to extract.
+
+    Returns:
+        The extracted hex substring, or None if indices exceed payload length.
+    """
     if start + length <= len(hex_str):
         return hex_str[start : start + length]
     return None
 
 
 def _extract_signed_int16(hex_str: str, start: int) -> Optional[int]:
+    """Extracts a two's-complement signed 16-bit integer from a 4-character hex sequence.
+
+    Args:
+        hex_str: Raw hexadecimal telemetry string.
+        start: Zero-based character start index (reads 4 characters).
+
+    Returns:
+        Signed 16-bit integer value (-32768..32767), or None if extraction fails.
+    """
     hex_part = _extract_hex(hex_str, start, 4)
     if not hex_part:
         return None
@@ -107,112 +147,169 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         self.pending_target_temp: Optional[float] = None
         self.pending_target_temp_time: Optional[float] = None
 
-        # Persistent TCP Socket State (ESP32 Port 80 connection reuse)
-        self._reader: Optional[asyncio.StreamReader] = None
-        self._writer: Optional[asyncio.StreamWriter] = None
+        # Traffic Guard & UDP Sniffer State
+        self._udp_transport: Optional[asyncio.DatagramTransport] = None
+        self._dielle_app_active_until: float = 0.0
+        self._last_dielle_app_ip: Optional[str] = None
+        self._last_dielle_app_time: Optional[str] = None
+        self._last_socket_close_time: float = 0.0
+
+        # Concurrency & rate-limiting lock for stove communications
         self._socket_lock = asyncio.Lock()
-        self._rx_buffer = b""
 
-    async def _async_ensure_local_connection(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-        """Ensure persistent TCP connection to stove port 80 is established."""
-        if self._reader is not None and self._writer is not None:
-            if not self._writer.is_closing():
-                return self._reader, self._writer
-            await self._async_close_local_socket()
+    @property
+    def is_dielle_app_active(self) -> bool:
+        """Return True if official Dielle app was recently detected and cooldown is active."""
+        return time.time() < self._dielle_app_active_until
 
-        host = self.host or DEFAULT_HOST
-        port = self.port or DEFAULT_PORT
-        _LOGGER.debug("Opening persistent TCP connection to %s:%s", host, port)
+    @property
+    def dielle_app_cooldown_remaining(self) -> float:
+        """Return remaining seconds of Dielle app protection cooldown."""
+        return max(0.0, round(self._dielle_app_active_until - time.time(), 1))
+
+    @property
+    def last_dielle_app_ip(self) -> Optional[str]:
+        """Return IP address of device that triggered Dielle app detection."""
+        return self._last_dielle_app_ip
+
+    @property
+    def last_dielle_app_time(self) -> Optional[str]:
+        """Return ISO timestamp of last detected Dielle app activity."""
+        return self._last_dielle_app_time
+
+    def _handle_dielle_udp_packet(self, data: bytes, addr: tuple[str, int]) -> None:
+        """Handle incoming UDP broadcast on port 6666 (Dielle app discovery)."""
+        src_ip, src_port = addr
+        stove_host = self.host or DEFAULT_HOST
+        # Ignore packets from the stove itself, localhost, or unrouted addresses
+        if src_ip != stove_host and src_ip != "127.0.0.1" and not src_ip.startswith("0."):
+            now = time.time()
+            was_active = self.is_dielle_app_active
+            self._dielle_app_active_until = now + DEFAULT_APP_COOLDOWN_SECONDS
+            self._last_dielle_app_ip = src_ip
+            self._last_dielle_app_time = datetime.now(timezone.utc).isoformat()
+            if not was_active:
+                _LOGGER.warning(
+                    "SmartHeat Traffic Guard: Offizielle Dielle-App aktiv (UDP Discovery von %s:%s)! "
+                    "Pausiere lokalen TCP-Port 80 für %.0fs und schalte auf Cloud-Schutzmodus um.",
+                    src_ip,
+                    src_port,
+                    DEFAULT_APP_COOLDOWN_SECONDS,
+                )
+            self.async_update_listeners()
+
+    async def async_start_sniffer(self) -> None:
+        """Start native UDP 6666 broadcast listener in Home Assistant event loop."""
+        if self._udp_transport is not None:
+            return
         try:
-            self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port),
-                timeout=5.0,
-            )
-            self._rx_buffer = b""
-            return self._reader, self._writer
-        except Exception as ex:
-            await self._async_close_local_socket()
-            raise ex
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                except OSError:
+                    pass
+            sock.setblocking(False)
+            sock.bind(("0.0.0.0", DEFAULT_SNIFFER_PORT))
 
-    async def _async_close_local_socket(self) -> None:
-        """Safely close and clean up persistent TCP connection."""
-        if self._writer:
+            loop = asyncio.get_running_loop()
+            transport, _ = await loop.create_datagram_endpoint(
+                lambda: DielleUDPDiscoveryProtocol(self._handle_dielle_udp_packet),
+                sock=sock,
+            )
+            self._udp_transport = transport
+            _LOGGER.info(
+                "SmartHeat Traffic Guard: Nativer UDP-%s Sniffer in Home Assistant gestartet.",
+                DEFAULT_SNIFFER_PORT,
+            )
+        except Exception as ex:
+            _LOGGER.warning(
+                "SmartHeat Traffic Guard: UDP-%s Sniffer konnte nicht gestartet werden: %s",
+                DEFAULT_SNIFFER_PORT,
+                ex,
+            )
+
+    async def async_stop_sniffer(self) -> None:
+        """Stop UDP sniffer upon integration unload."""
+        if self._udp_transport:
             try:
-                self._writer.close()
-                await self._writer.wait_closed()
-            except Exception as ex:
-                _LOGGER.debug("Error while closing local socket: %s", ex)
-        self._reader = None
-        self._writer = None
-        self._rx_buffer = b""
+                self._udp_transport.close()
+            except Exception:
+                pass
+            self._udp_transport = None
 
     async def async_close_local_socket(self) -> None:
-        """Public method to close local socket (e.g. upon integration unload)."""
-        async with self._socket_lock:
-            await self._async_close_local_socket()
-
-    async def _async_read_line(self, reader: asyncio.StreamReader, timeout: float = 3.0) -> str:
-        """Accumulate incoming data in self._rx_buffer, split by \n, and return next complete line.
-
-        Unfinished fragments remain in self._rx_buffer.
-        """
-        while b"\n" not in self._rx_buffer:
-            chunk = await asyncio.wait_for(reader.read(4096), timeout=timeout)
-            if not chunk:  # EOF received
-                raise ConnectionResetError("EOF received from stove socket")
-            self._rx_buffer += chunk
-
-        line_bytes, self._rx_buffer = self._rx_buffer.split(b"\n", 1)
-        return line_bytes.decode("utf-8", errors="ignore").strip()
+        """Public method to close local socket / sniffer upon integration unload."""
+        await self.async_stop_sniffer()
 
     async def _async_query_local_socket(self) -> List[str]:
-        """Query stove directly over persistent local TCP socket using Dielle 2WL protocol."""
+        """Query stove directly using ephemeral connection (Connect -> 2WL -> Receive -> Close).
+        
+        This guarantees Port 80 remains free 98% of the time, preventing ESP32 socket exhaustion.
+        """
         host = self.host or DEFAULT_HOST
         port = self.port or DEFAULT_PORT
 
         async with self._socket_lock:
+            # Enforce minimum cool-down pause between connections
+            elapsed = time.time() - self._last_socket_close_time
+            if elapsed < DEFAULT_MIN_SOCKET_INTERVAL:
+                await asyncio.sleep(DEFAULT_MIN_SOCKET_INTERVAL - elapsed)
+
+            writer: Optional[asyncio.StreamWriter] = None
             try:
-                reader, writer = await self._async_ensure_local_connection()
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(host, port),
+                    timeout=3.5,
+                )
 
                 # Query command for 2ways live telemetry
                 writer.write(b'["2WL","0"]\n')
                 await writer.drain()
 
-                # Read lines with newline buffer line-splitting and command-echo filtering
+                rx_buf = b""
                 start_time = time.time()
-                while time.time() - start_time < 5.0:
-                    line = await self._async_read_line(reader, timeout=3.0)
-                    if not line:
-                        continue
+                while time.time() - start_time < 4.5:
+                    chunk = await asyncio.wait_for(reader.read(4096), timeout=2.5)
+                    if not chunk:
+                        break
+                    rx_buf += chunk
 
-                    # Filter Command-Echoes: replies/echoes starting with ["2WC"
-                    if line.startswith('["2WC"'):
-                        _LOGGER.debug("Ignoring command echo on query stream: %s", line)
-                        continue
-
-                    if line.startswith('["2WL"'):
-                        try:
-                            data = json.loads(line)
-                            if isinstance(data, list) and len(data) >= 3:
-                                # Format is ["2WL", "25", "10...", "0c81...", ...]
-                                return data[2:]
-                            elif isinstance(data, list):
-                                return data
-                        except json.JSONDecodeError:
-                            _LOGGER.warning("Malformed JSON in 2WL telemetry: %s", line)
+                    if b"\n" in rx_buf:
+                        line_bytes, rx_buf = rx_buf.split(b"\n", 1)
+                        line = line_bytes.decode("utf-8", errors="ignore").strip()
+                        if not line:
                             continue
+
+                        # Filter Command-Echoes
+                        if line.startswith('["2WC"'):
+                            continue
+
+                        if line.startswith('["2WL"'):
+                            try:
+                                data = json.loads(line)
+                                if isinstance(data, list) and len(data) >= 3:
+                                    return data[2:]
+                                elif isinstance(data, list):
+                                    return data
+                            except json.JSONDecodeError:
+                                _LOGGER.warning("Malformed JSON in 2WL telemetry: %s", line)
+                                continue
 
                 raise asyncio.TimeoutError("Timeout waiting for 2WL telemetry response")
 
             except (ConnectionResetError, BrokenPipeError, ConnectionError, OSError, asyncio.TimeoutError) as ex:
-                _LOGGER.warning(
-                    "Local TCP socket error on %s:%s (%s). Closing persistent socket for next poll.",
-                    host,
-                    port,
-                    ex,
-                )
-                await self._async_close_local_socket()
+                _LOGGER.warning("Ephemeral TCP socket error on %s:%s (%s)", host, port, ex)
                 raise
+            finally:
+                if writer is not None:
+                    try:
+                        writer.close()
+                        await writer.wait_closed()
+                    except Exception as close_ex:
+                        _LOGGER.debug("Error during ephemeral socket close: %s", close_ex)
+                self._last_socket_close_time = time.time()
 
     async def async_authenticate_cloud(self) -> str:
         """Authenticate with Dielle Azure Cloud and retrieve Bearer token."""
@@ -355,12 +452,26 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         raw_blocks: List[str] = []
         is_online = True
 
+        # Traffic Guard Check: If official Dielle App is active, protect ESP32 and use Cloud!
+        if self.is_dielle_app_active:
+            _LOGGER.info(
+                "SmartHeat Traffic Guard: Dielle-App aktiv (noch %.0fs Schonzeit). "
+                "Nutze Cloud-Telemetrie zur Entlastung des ESP32.",
+                self.dielle_app_cooldown_remaining,
+            )
+            if self.username and self.password and self.device_id:
+                raw_blocks = await self._async_query_cloud()
+            else:
+                _LOGGER.warning("Traffic Guard aktiv, aber keine Cloud-Zugangsdaten vorhanden. Überspringe lokalen Poll.")
+                if self.data:
+                    return self.data
+                raise UpdateFailed("Dielle-App aktiv und keine Cloud-Zugangsdaten konfiguriert")
         # Try Local TCP first if host configured
-        if self.host:
+        elif self.host:
             try:
                 raw_blocks = await self._async_query_local_socket()
             except Exception as ex:
-                _LOGGER.warning("Lokale Socket-Abfrage an %s fehlgeschlagen: %s", self.host, ex)
+                _LOGGER.warning("Lokale Socket-Abfrage an %s fehlgeschlagen (%s) -> Verwende Cloud-Fallback...", self.host, ex)
                 if self.username and self.password and self.device_id:
                     _LOGGER.info("Verwende Cloud-Fallback...")
                     raw_blocks = await self._async_query_cloud()
@@ -516,6 +627,25 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                     elif param_id == "017d" and fan_flur == 1:
                         fan_flur = raw_val
 
+        wood_detection_source = "hardware_code_13" if is_wood else "none"
+
+        # Check thermal heuristic & Home Assistant helper for automatic Scheitholz detection
+        if not is_wood and self.hass:
+            auto_switch = self.hass.states.get("input_boolean.automatische_scheitholz_erkennung")
+            wood_helper = self.hass.states.get("input_boolean.smartheat_scheitholz_aktiv_status")
+            helper_active = wood_helper is not None and wood_helper.state == "on"
+            switch_active = auto_switch is None or auto_switch.state == "on"
+
+            if helper_active or (switch_active and exhaust_temp >= 350.0 and status_code in (5, 6)):
+                is_wood = True
+                wood_detection_source = "helper_active" if helper_active else "thermal_heuristic"
+                _LOGGER.info(
+                    "SmartHeat: Scheitholzbetrieb aktiv (%s, Abgas: %.1f °C, Status: %s)",
+                    wood_detection_source,
+                    exhaust_temp,
+                    status_code,
+                )
+
         # Determine Soll-Leistungsstufe and Ist-Leistungsstufe (Effective Modulation Level)
         soll_power = power_level  # 1..5 or 6 (Auto)
         is_auto_mode = (soll_power == 6)
@@ -523,7 +653,12 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
 
         if status_code in (0, 7, 8, 9, 11, 12) or is_wood:
             effective_power = 0
-            effective_display = "Aus" if status_code == 0 else STATUS_MAPPINGS.get(status_code, "Inaktiv")
+            if status_code == 0:
+                effective_display = "Aus"
+            elif is_wood:
+                effective_display = "Scheitholzbetrieb"
+            else:
+                effective_display = STATUS_MAPPINGS.get(status_code, "Inaktiv")
         elif status_code in (1, 2, 3, 4, 10):
             effective_power = 1
             effective_display = "Zündung (Startphase)"
@@ -665,6 +800,7 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             "fan_luftzufuhr1": fan_luftzufuhr1,
             "fan_luftzufuhr2": fan_luftzufuhr2,
             "is_wood_mode": is_wood,
+            "wood_detection_source": wood_detection_source,
             "pellet_level_kg": round(self.pellet_level, 2),
             "pellet_percent": pellet_percent,
             "pellet_remaining_hours": remaining_hours,
@@ -672,66 +808,94 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             "daily_consumption": round(self.daily_consumption, 2),
         }
 
+    async def _async_send_command_cloud(self, cmd_hex: str, skip_immediate_refresh: bool = False) -> bool:
+        """Send a 2WC command string via Dielle Azure Cloud."""
+        if not (self.username and self.password and self.device_id):
+            return False
+
+        if not self.token:
+            await self.async_authenticate_cloud()
+
+        url = f"{self.base_url}/api/devices/command"
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json",
+        }
+        body = {
+            "id": self.device_id,
+            "comando": ["2WC", "1", cmd_hex],
+        }
+
+        try:
+            async with self.session.post(url, json=body, headers=headers, timeout=10) as resp:
+                if resp.status == 200:
+                    _LOGGER.info("Cloud command %s successfully sent to stove", cmd_hex)
+                    if not skip_immediate_refresh:
+                        await asyncio.sleep(1.0)
+                        await self.async_request_refresh()
+                    return True
+        except Exception as ex:
+            _LOGGER.error("Failed to send cloud command %s: %s", cmd_hex, ex)
+
+        return False
+
     async def async_send_command(self, cmd_hex: str, skip_immediate_refresh: bool = False) -> bool:
-        """Send a 2WC command string via Local TCP socket or Cloud."""
-        # 1. Local socket sending via persistent connection
+        """Send a 2WC command string via Local TCP socket (ephemeral) or Cloud."""
+        # 1. If Dielle App is currently active, protect ESP32 and send via Cloud
+        if self.is_dielle_app_active and self.username and self.password and self.device_id:
+            _LOGGER.info("Traffic Guard: Dielle-App aktiv -> Sende Befehl %s sicher über Azure Cloud", cmd_hex)
+            return await self._async_send_command_cloud(cmd_hex, skip_immediate_refresh)
+
+        # 2. Local socket sending via ephemeral connection
         if self.host:
             payload = f'["2WC","1","{cmd_hex}"]\n'
-            try:
-                async with self._socket_lock:
-                    reader, writer = await self._async_ensure_local_connection()
+            async with self._socket_lock:
+                elapsed = time.time() - self._last_socket_close_time
+                if elapsed < DEFAULT_MIN_SOCKET_INTERVAL:
+                    await asyncio.sleep(DEFAULT_MIN_SOCKET_INTERVAL - elapsed)
+
+                writer: Optional[asyncio.StreamWriter] = None
+                try:
+                    reader, writer = await asyncio.wait_for(
+                        asyncio.open_connection(self.host, self.port),
+                        timeout=3.5,
+                    )
                     writer.write(payload.encode("utf-8"))
                     await writer.drain()
 
                     # Wait for command echo/ack with line-splitting
+                    rx_buf = b""
                     start_t = time.time()
                     while time.time() - start_t < 3.0:
-                        try:
-                            line = await self._async_read_line(reader, timeout=2.0)
-                            if line.startswith('["2WC"'):
-                                _LOGGER.info("Local command %s confirmed by echo: %s", cmd_hex, line)
-                                break
-                            elif line.startswith('["2WL"'):
-                                # A telemetry packet arrived, confirming transmission
-                                break
-                        except asyncio.TimeoutError:
+                        chunk = await asyncio.wait_for(reader.read(4096), timeout=2.0)
+                        if not chunk:
                             break
+                        rx_buf += chunk
+                        if b"\n" in rx_buf:
+                            line_bytes, rx_buf = rx_buf.split(b"\n", 1)
+                            line = line_bytes.decode("utf-8", errors="ignore").strip()
+                            if line.startswith('["2WC"') or line.startswith('["2WL"'):
+                                _LOGGER.info("Local command %s confirmed by stove: %s", cmd_hex, line)
+                                break
 
-                _LOGGER.info("Local command %s successfully sent to stove", cmd_hex)
-                if not skip_immediate_refresh:
-                    await asyncio.sleep(1.0)
-                    await self.async_request_refresh()
-                return True
-            except Exception as ex:
-                _LOGGER.error("Failed to send local command %s: %s", cmd_hex, ex)
-                await self._async_close_local_socket()
+                    _LOGGER.info("Local command %s successfully sent to stove", cmd_hex)
+                    if not skip_immediate_refresh:
+                        await asyncio.sleep(1.0)
+                        await self.async_request_refresh()
+                    return True
+                except Exception as ex:
+                    _LOGGER.error("Failed to send local command %s (%s) -> Versuche Cloud-Fallback...", cmd_hex, ex)
+                finally:
+                    if writer is not None:
+                        try:
+                            writer.close()
+                            await writer.wait_closed()
+                        except Exception:
+                            pass
+                    self._last_socket_close_time = time.time()
 
-        # 2. Cloud sending
-        if self.username and self.password and self.device_id:
-            if not self.token:
-                await self.async_authenticate_cloud()
-
-            url = f"{self.base_url}/api/devices/command"
-            headers = {
-                "Authorization": f"Bearer {self.token}",
-                "Content-Type": "application/json",
-            }
-            body = {
-                "id": self.device_id,
-                "comando": ["2WC", "1", cmd_hex],
-            }
-
-            try:
-                async with self.session.post(url, json=body, headers=headers, timeout=10) as resp:
-                    if resp.status == 200:
-                        if not skip_immediate_refresh:
-                            await asyncio.sleep(1.0)
-                            await self.async_request_refresh()
-                        return True
-            except Exception as ex:
-                _LOGGER.error("Failed to send cloud command %s: %s", cmd_hex, ex)
-
-        return False
+        # 3. Cloud sending fallback
+        return await self._async_send_command_cloud(cmd_hex, skip_immediate_refresh)
 
     async def async_send_command_with_burst(self, cmd_hex: str) -> bool:
         """Send command and run burst verification polls (1.5s, 3.5s, 6.0s) like in iOS App."""

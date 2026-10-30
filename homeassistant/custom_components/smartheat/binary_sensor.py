@@ -30,6 +30,7 @@ async def async_setup_entry(
         [
             SmartHeatProblemSensor(coordinator, device_id),
             SmartHeatWoodModeBinarySensor(coordinator, device_id),
+            SmartHeatDielleAppActiveSensor(coordinator, device_id),
         ]
     )
 
@@ -90,7 +91,57 @@ class SmartHeatWoodModeBinarySensor(CoordinatorEntity[SmartHeatCoordinator], Bin
 
     @property
     def is_on(self) -> bool:
-        """Return True if stove is actively burning firewood (status 13)."""
+        """Return True if stove is actively burning firewood."""
         if not self.coordinator.data:
             return False
         return self.coordinator.data.get("is_wood_mode", False)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return extra state attributes like detection source."""
+        if not self.coordinator.data:
+            return {}
+        return {
+            "detection_source": self.coordinator.data.get("wood_detection_source", "none"),
+            "exhaust_temperature": self.coordinator.data.get("exhaust_temperature", 0.0),
+        }
+
+
+class SmartHeatDielleAppActiveSensor(CoordinatorEntity[SmartHeatCoordinator], BinarySensorEntity):
+    """Binary sensor indicating if official Dielle app is actively communicating."""
+
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+
+    def __init__(self, coordinator: SmartHeatCoordinator, device_id: str) -> None:
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._attr_unique_id = f"{device_id}_dielle_app_active"
+        self.entity_id = "binary_sensor.smartheat_dielle_app_aktiv"
+        self._attr_name = "Dielle App Aktiv (Traffic Guard)"
+        self._attr_icon = "mdi:cellphone-wireless"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return DeviceInfo(
+            identifiers={(DOMAIN, self._device_id)},
+            name="Dielle Pelletofen",
+            manufacturer="Dielle",
+            model="Ghibli Kombi 10 kW",
+            sw_version="1.0.0",
+        )
+
+    @property
+    def is_on(self) -> bool:
+        """Return True if official Dielle app was recently detected."""
+        return self.coordinator.is_dielle_app_active
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return extra state attributes for Traffic Guard status."""
+        return {
+            "ausloesende_ip": self.coordinator.last_dielle_app_ip or "Keine",
+            "letzte_aktivitaet": self.coordinator.last_dielle_app_time or "Keine",
+            "schonzeit_verbleibend_sek": self.coordinator.dielle_app_cooldown_remaining,
+            "schutzmodus": "Cloud-Fallback (ESP32 geschützt)" if self.coordinator.is_dielle_app_active else "Inaktiv (Normalbetrieb)",
+        }
+

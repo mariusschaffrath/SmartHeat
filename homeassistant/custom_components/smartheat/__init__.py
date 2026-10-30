@@ -56,6 +56,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Initial fetch
     await coordinator.async_config_entry_first_refresh()
 
+    # Start native UDP sniffer for official Dielle app traffic protection (Traffic Guard)
+    await coordinator.async_start_sniffer()
+
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
