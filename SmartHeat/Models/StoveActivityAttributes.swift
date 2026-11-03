@@ -3,7 +3,7 @@ import ActivityKit
 
 /// Attributes and dynamic state for Dielle Pellet/Hybrid Stove Live Activities
 /// (Ignition countdown, Burnout / Cleaning phase, and Heating status).
-nonisolated public struct StoveActivityAttributes: ActivityAttributes, Sendable {
+public struct StoveActivityAttributes: ActivityAttributes, Sendable {
     
     public struct ContentState: Codable, Hashable, Sendable {
         public var phaseName: String           // z.B. "Zündung Phase 1", "Zündung Phase 2", "Ausbrand", "Heizbetrieb"

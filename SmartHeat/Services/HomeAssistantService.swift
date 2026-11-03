@@ -133,8 +133,6 @@ public class HomeAssistantService: ObservableObject {
         self.pelletEntityId = UserDefaults.standard.string(forKey: pelletEntityKey) ?? "sensor.smartheat_pellet_vorrat"
     }
     
-    nonisolated deinit {}
-    
     // MARK: - API Helpers
     private func cleanURL(_ path: String) -> URL? {
         let base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))

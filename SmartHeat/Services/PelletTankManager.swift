@@ -67,8 +67,6 @@ public class PelletTankManager: ObservableObject {
         }
     }
     
-    nonisolated deinit {}
-    
     // MARK: - Home Assistant 24/7 Integration
     public func syncFromHomeAssistant(levelKg: Double) {
         guard levelKg >= 0 && levelKg <= tankCapacity + 5.0 else { return }

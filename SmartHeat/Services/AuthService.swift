@@ -54,8 +54,6 @@ class AuthService: ObservableObject {
     
     private(set) public var baseURL = "https://wifi4heat.azurewebsites.net"
     
-    nonisolated deinit {}
-    
     func setBaseURL(_ url: String) {
         self.baseURL = url
     }

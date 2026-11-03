@@ -284,7 +284,6 @@ public class CloudService: ObservableObject {
     }()
     
     public init() {}
-    nonisolated deinit {}
     
     func setBaseURL(_ url: String) {
         self.baseURL = url

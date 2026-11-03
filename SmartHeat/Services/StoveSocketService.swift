@@ -20,8 +20,6 @@ class StoveSocketService: ObservableObject {
     
     private var dataBuffer = Data()
     
-    nonisolated deinit {}
-    
     func setHost(_ host: String, port: UInt16 = 80) {
         guard host != currentHost || port != currentPort else { return }
         self.currentHost = host

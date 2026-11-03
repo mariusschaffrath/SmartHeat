@@ -349,8 +349,6 @@ class StoveViewModel: ObservableObject {
         }
     }
     
-    nonisolated deinit {}
-    
     func configureEndpoints() {
         let cloudBase = "https://wifi4heat.azurewebsites.net"
         authService.setBaseURL(cloudBase)

@@ -67,8 +67,6 @@ public class WoodCombustionTracker: ObservableObject {
         self.lifetimeSavedPelletsKg = UserDefaults.standard.double(forKey: lifetimeKey)
     }
     
-    nonisolated deinit {}
-    
     public func resetSession() {
         isWoodActive = false
         currentPhase = .idle

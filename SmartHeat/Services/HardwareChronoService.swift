@@ -11,16 +11,16 @@ import Network
 import Combine
 
 /// Thread-safe one-shot continuation wrapper for Swift 6 strict concurrency compliance
-nonisolated private final class SafeContinuation<T: Sendable>: @unchecked Sendable {
+private final class SafeContinuation<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var didResume = false
     private let continuation: CheckedContinuation<T, Error>
     
-    nonisolated init(_ continuation: CheckedContinuation<T, Error>) {
+    init(_ continuation: CheckedContinuation<T, Error>) {
         self.continuation = continuation
     }
     
-    nonisolated func resume(returning value: T) {
+    func resume(returning value: T) {
         lock.lock()
         defer { lock.unlock() }
         guard !didResume else { return }
@@ -28,7 +28,7 @@ nonisolated private final class SafeContinuation<T: Sendable>: @unchecked Sendab
         continuation.resume(returning: value)
     }
     
-    nonisolated func resume(throwing error: Error) {
+    func resume(throwing error: Error) {
         lock.lock()
         defer { lock.unlock() }
         guard !didResume else { return }
