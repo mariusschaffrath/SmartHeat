@@ -280,6 +280,30 @@ public class HomeAssistantService: ObservableObject {
         return nil
     }
     
+    // MARK: - Fetch 24/7 Diagnostics / Burn Hours
+    public func fetchDiagnosticsState() async throws -> (heatingHours: Double, totalHours: Double)? {
+        guard isEnabled, !accessToken.isEmpty else { return nil }
+        
+        guard let url = cleanURL("/api/states/sensor.smartheat_brennstunden") else { return nil }
+        let req = createRequest(url: url)
+        
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+        
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let stateStr = json["state"] as? String,
+           let heating = Double(stateStr) {
+            
+            var total = heating
+            if let attrs = json["attributes"] as? [String: Any],
+               let t = attrs["total_operating_hours"] as? Double {
+                total = t
+            }
+            return (heating, total)
+        }
+        return nil
+    }
+    
     // MARK: - Remote Pellet Refill Sync
     public func syncRefillToHomeAssistant(isFull: Bool) async {
         guard isEnabled, !accessToken.isEmpty else { return }

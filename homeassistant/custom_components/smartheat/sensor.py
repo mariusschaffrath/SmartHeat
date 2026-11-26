@@ -160,6 +160,26 @@ SENSOR_DESCRIPTIONS: tuple[SmartHeatSensorEntityDescription, ...] = (
         icon="mdi:alert-octagon",
         value_fn=lambda d: DIELLE_ALARM_MAPPINGS.get(d.get("error_code", 0), {}).get("name", "Kein Fehler" if d.get("error_code", 0) == 0 else f"Er{d.get('error_code', 0):02d}"),
     ),
+    SmartHeatSensorEntityDescription(
+        key="heating_hours",
+        name="Brennstunden",
+        object_id="brennstunden",
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        device_class=SensorDeviceClass.DURATION,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        icon="mdi:fire-circle",
+        value_fn=lambda d: d.get("heating_hours"),
+    ),
+    SmartHeatSensorEntityDescription(
+        key="total_operating_hours",
+        name="Gesamtlaufzeit",
+        object_id="gesamtlaufzeit",
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        device_class=SensorDeviceClass.DURATION,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        icon="mdi:clock-check-outline",
+        value_fn=lambda d: d.get("total_operating_hours"),
+    ),
 )
 
 
@@ -208,6 +228,10 @@ class SmartHeatSensor(CoordinatorEntity[SmartHeatCoordinator], SensorEntity):
                 return round((self.coordinator.pellet_level / self.coordinator.tank_capacity) * 100.0, 1)
             if self.entity_description.key == "daily_consumption":
                 return round(self.coordinator.daily_consumption, 2)
+            if self.entity_description.key == "heating_hours":
+                return round(self.coordinator.heating_seconds / 3600.0, 1)
+            if self.entity_description.key == "total_operating_hours":
+                return round(self.coordinator.total_operating_seconds / 3600.0, 1)
             return None
         return self.entity_description.value_fn(self.coordinator.data)
 
@@ -244,6 +268,12 @@ class SmartHeatSensor(CoordinatorEntity[SmartHeatCoordinator], SensorEntity):
                 "name": alarm_info.get("name", "Kein Alarm" if err_code == 0 else f"Unbekannter Fehler ({err_code})"),
                 "beschreibung": alarm_info.get("beschreibung", "Keine Störung aktiv." if err_code == 0 else "Unbekannter Fehlercode."),
                 "abhilfe": alarm_info.get("abhilfe", "Keine Maßnahme erforderlich." if err_code == 0 else "Ofen prüfen und entsperren."),
+            }
+        elif self.entity_description.key == "heating_hours":
+            return {
+                "heating_seconds": round(self.coordinator.heating_seconds, 1),
+                "total_operating_hours": round(self.coordinator.total_operating_seconds / 3600.0, 1),
+                "total_operating_seconds": round(self.coordinator.total_operating_seconds, 1),
             }
         return None
 

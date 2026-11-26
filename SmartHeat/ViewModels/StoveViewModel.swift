@@ -114,6 +114,7 @@ class StoveViewModel: ObservableObject {
     @Published var diagnostics: StoveDiagnostics = StoveDiagnostics()
     private var lastDiagnosticsTrackingDate: Date?
     private var isIgnitionCounted: Bool = false
+    private var lastPeriodicDiagnosticsSave: Date = Date()
     
     func loadDiagnostics() {
         if let data = UserDefaults.standard.data(forKey: Self.diagnosticsStorageKey),
@@ -165,9 +166,14 @@ class StoveViewModel: ObservableObject {
             let newHeatingHours = Int(diagnostics.heatingSeconds / 3600.0)
             let newTotalHours = Int(diagnostics.totalOperatingSeconds / 3600.0)
             
-            if newHeatingHours != diagnostics.heatingHours || newTotalHours != diagnostics.totalOperatingHours {
+            let hoursChanged = (newHeatingHours != diagnostics.heatingHours || newTotalHours != diagnostics.totalOperatingHours)
+            if hoursChanged {
                 diagnostics.heatingHours = newHeatingHours
                 diagnostics.totalOperatingHours = newTotalHours
+                saveDiagnostics()
+            } else if now.timeIntervalSince(lastPeriodicDiagnosticsSave) >= 60.0 {
+                // Periodische Sicherung der Sekunden alle 60 Sekunden (verhindert Verlust beim Schließen)
+                lastPeriodicDiagnosticsSave = now
                 saveDiagnostics()
             }
         }
@@ -247,6 +253,62 @@ class StoveViewModel: ObservableObject {
         }
         autoLockWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 60.0, execute: item)
+    }
+    
+    // MARK: - Optimistic State Machine (Verhindert Zurückspringen alter Zustände)
+    public enum PendingPowerTransition: Equatable {
+        case turningOn(requestedAt: Date, timeout: TimeInterval = 45.0)
+        case turningOff(requestedAt: Date, timeout: TimeInterval = 45.0)
+    }
+    
+    @Published public var pendingPowerTransition: PendingPowerTransition?
+    private var fastPollTask: Task<Void, Never>?
+    
+    public var isPowerTransitionPending: Bool {
+        pendingPowerTransition != nil
+    }
+    
+    public var isTurningOn: Bool {
+        if case .turningOn = pendingPowerTransition { return true }
+        return false
+    }
+    
+    public var isTurningOff: Bool {
+        if case .turningOff = pendingPowerTransition { return true }
+        return false
+    }
+    
+    public var statusDisplayTitle: String {
+        if let pending = pendingPowerTransition {
+            switch pending {
+            case .turningOn: return "Wird gestartet..."
+            case .turningOff: return "Wird ausgeschaltet..."
+            }
+        }
+        return operationalState.title
+    }
+    
+    /// Startet kurzzeitiges Fast-Polling (alle 2s), bis ausstehende Befehle quittiert wurden oder Timeout erreicht ist
+    func triggerFastPollingBurst(intervalSeconds: TimeInterval = 2.0, maxDuration: TimeInterval = 25.0) {
+        fastPollTask?.cancel()
+        fastPollTask = Task { [weak self] in
+            let deadline = Date().addingTimeInterval(maxDuration)
+            while !Task.isCancelled && Date() < deadline {
+                try? await Task.sleep(nanoseconds: UInt64(intervalSeconds * 1_000_000_000))
+                guard !Task.isCancelled else { break }
+                await MainActor.run {
+                    guard let self = self else { return }
+                    if self.pendingPowerTransition != nil || self.pendingTargetTemp != nil || self.pendingKanal1Speed != nil {
+                        self.refreshData()
+                    }
+                }
+                let isDone = await MainActor.run {
+                    guard let self = self else { return true }
+                    return self.pendingPowerTransition == nil && self.pendingTargetTemp == nil && self.pendingKanal1Speed == nil
+                }
+                if isDone { break }
+            }
+        }
     }
     
     // Optimistic Target Locking (Verhindert Zurückspringen alter Cloud-Werte)
@@ -527,8 +589,11 @@ class StoveViewModel: ObservableObject {
         pollTimer = nil
         currentSyncTask?.cancel()
         currentSyncTask = nil
+        fastPollTask?.cancel()
+        fastPollTask = nil
         isSyncing = false
-        print("LIFECYCLE: Polling pausiert (App im Hintergrund / Inaktiv).")
+        saveDiagnostics()
+        print("LIFECYCLE: Polling pausiert & Diagnose-Sekunden gesichert.")
     }
     
     /// Reaktiviert das Polling beim Zurückkehren in den Vordergrund
@@ -656,7 +721,68 @@ class StoveViewModel: ObservableObject {
         if !self.isInteractionLocked() && mapped.kanal2 >= 0 {
             self.kanal2FanSpeed = mapped.kanal2
         }
-        self.updateStatusLabel(mapped.status, errorCode: mapped.errorCode)
+        
+        // Optimistic Power State Confirmation (verhindert Zurückspringen alter Zustände)
+        var shouldUpdateStatus = true
+        if let pending = self.pendingPowerTransition {
+            switch pending {
+            case .turningOn(let requestedAt, let timeout):
+                let isStartingOrActive = (1...6).contains(mapped.status) || mapped.status == 13
+                if isStartingOrActive {
+                    print("SYNC: Einschaltbefehl vom Ofen bestätigt (Status: \(mapped.status))!")
+                    self.pendingPowerTransition = nil
+                    self.fastPollTask?.cancel()
+                    self.fastPollTask = nil
+                    shouldUpdateStatus = true
+                } else if mapped.errorCode > 0 || mapped.status == 8 || mapped.status == 9 {
+                    self.pendingPowerTransition = nil
+                    self.fastPollTask?.cancel()
+                    self.fastPollTask = nil
+                    shouldUpdateStatus = true
+                } else if Date().timeIntervalSince(requestedAt) < timeout {
+                    // Innerhalb des Quittierungsfensters: Eintreffendes "Aus" (0/11) ignorieren, UI stabil auf Zündung halten
+                    self.operationalState = .igniting
+                    self.stoveStatus = "Zündung"
+                    shouldUpdateStatus = false
+                } else {
+                    print("SYNC TIMEOUT: Ofen hat Einschaltbefehl nach \(timeout)s nicht übernommen.")
+                    self.pendingPowerTransition = nil
+                    self.fastPollTask?.cancel()
+                    self.fastPollTask = nil
+                    shouldUpdateStatus = true
+                }
+                
+            case .turningOff(let requestedAt, let timeout):
+                let isOffOrShuttingDown = mapped.status == 7 || mapped.status == 0 || mapped.status == 10 || mapped.status == 11
+                if isOffOrShuttingDown {
+                    print("SYNC: Ausschaltbefehl vom Ofen bestätigt (Status: \(mapped.status))!")
+                    self.pendingPowerTransition = nil
+                    self.fastPollTask?.cancel()
+                    self.fastPollTask = nil
+                    shouldUpdateStatus = true
+                } else if mapped.errorCode > 0 || mapped.status == 8 || mapped.status == 9 {
+                    self.pendingPowerTransition = nil
+                    self.fastPollTask?.cancel()
+                    self.fastPollTask = nil
+                    shouldUpdateStatus = true
+                } else if Date().timeIntervalSince(requestedAt) < timeout {
+                    // Innerhalb des Quittierungsfensters: Eintreffenden alten Heizbetrieb (5/6) ignorieren
+                    self.operationalState = .off
+                    self.stoveStatus = "Ausbrand"
+                    shouldUpdateStatus = false
+                } else {
+                    print("SYNC TIMEOUT: Ofen hat Ausschaltbefehl nach \(timeout)s nicht übernommen.")
+                    self.pendingPowerTransition = nil
+                    self.fastPollTask?.cancel()
+                    self.fastPollTask = nil
+                    shouldUpdateStatus = true
+                }
+            }
+        }
+        
+        if shouldUpdateStatus {
+            self.updateStatusLabel(mapped.status, errorCode: mapped.errorCode)
+        }
         
         // Alarm Handling: Status 8 (Sicurezza), Status 9 (Blocco), Status 10 (Errore), oder errorCode > 0
         if mapped.errorCode > 0 {
@@ -800,6 +926,8 @@ class StoveViewModel: ObservableObject {
         triggerInteractionLock()
         operationalState = .igniting
         stoveStatus = "Zündung"
+        pendingPowerTransition = .turningOn(requestedAt: Date(), timeout: 45.0)
+        triggerFastPollingBurst()
         liveActivityManager.syncWithStove(
             operationalState: .igniting,
             stoveStatus: "Zündung",
@@ -816,6 +944,8 @@ class StoveViewModel: ObservableObject {
         triggerInteractionLock()
         operationalState = .off
         stoveStatus = "Ausbrand"
+        pendingPowerTransition = .turningOff(requestedAt: Date(), timeout: 45.0)
+        triggerFastPollingBurst()
         liveActivityManager.syncWithStove(
             operationalState: .off,
             stoveStatus: "Ausbrand",
@@ -854,6 +984,7 @@ class StoveViewModel: ObservableObject {
         self.pendingTargetTemp = rounded
         self.pendingTargetTime = Date()
         self.targetTemp = rounded
+        triggerFastPollingBurst()
         sendUniversalWithBurst(command: StoveCommand.writeParameter(value: Int(rounded * 10)))
     }
     
@@ -873,6 +1004,7 @@ class StoveViewModel: ObservableObject {
             UserDefaults.standard.set(clamped, forKey: "saved_kanal2_speed")
         }
         
+        triggerFastPollingBurst()
         sendUniversalWithBurst(command: StoveCommand.writeParameter(id: "023f", value: clamped))
     }
     
@@ -981,6 +1113,26 @@ class StoveViewModel: ObservableObject {
             if let pellet = try await haService.fetchPelletState() {
                 self.pelletManager.syncFromHomeAssistant(levelKg: pellet.levelKg)
                 print("HA SYNC: Pelletstand \(pellet.levelKg) kg (\(pellet.percent)%) synchronisiert.")
+            }
+            
+            if let diag = try await haService.fetchDiagnosticsState() {
+                let haHeating = Int(diag.heatingHours)
+                let haTotal = Int(diag.totalHours)
+                var updated = false
+                if haHeating > self.diagnostics.heatingHours {
+                    self.diagnostics.heatingHours = haHeating
+                    self.diagnostics.heatingSeconds = diag.heatingHours * 3600.0
+                    updated = true
+                }
+                if haTotal > self.diagnostics.totalOperatingHours {
+                    self.diagnostics.totalOperatingHours = haTotal
+                    self.diagnostics.totalOperatingSeconds = diag.totalHours * 3600.0
+                    updated = true
+                }
+                if updated {
+                    self.saveDiagnostics()
+                    print("HA SYNC: Brennstunden (\(haHeating)h) & Gesamtlaufzeit (\(haTotal)h) 24/7 von Home Assistant synchronisiert.")
+                }
             }
         } catch {
             print("HA SYNC Error: \(error.localizedDescription)")

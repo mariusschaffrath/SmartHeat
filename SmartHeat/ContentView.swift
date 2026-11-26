@@ -255,9 +255,15 @@ struct HomeDashboardView: View {
                                     .frame(width: 8, height: 8)
                                     .shadow(color: viewModel.operationalState.color.opacity(0.6), radius: 3)
                                 
-                                Text(viewModel.operationalState.title)
+                                Text(viewModel.statusDisplayTitle)
                                     .font(.system(size: 13, weight: .bold, design: .rounded))
                                     .foregroundColor(viewModel.operationalState.color)
+                                
+                                if viewModel.isPowerTransitionPending {
+                                    ProgressView()
+                                        .scaleEffect(0.65)
+                                        .frame(width: 12, height: 12)
+                                }
                                 
                                 if viewModel.isWoodMode {
                                     Text("•")
@@ -700,14 +706,7 @@ struct DashboardView: View {
                 .liquidGlass(cornerRadius: 24, tint: .blue, tintOpacity: isActiveHeating ? 0.04 : 0.01)
                 
                 // 5. Einschalten / Ausschalten (Liquid Glass Action Buttons)
-                HStack(spacing: 14) {
-                    ModernActionButton(title: "Einschalten", icon: "power", color: .green) {
-                        viewModel.turnOn()
-                    }
-                    ModernActionButton(title: "Ausschalten", icon: "power", color: .red) {
-                        showingTurnOffConfirmation = true
-                    }
-                }
+                powerActionButtons
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)
@@ -741,6 +740,27 @@ struct DashboardView: View {
             Button("Abbrechen", role: .cancel) {}
         } message: {
             Text("Möchtest du den Pelletofen wirklich ausschalten?\n\nDie Pelletzufuhr stoppt und die Ausbrand- und Abkühlphase (ca. 10–15 Minuten) wird eingeleitet.")
+        }
+    }
+    
+    @ViewBuilder
+    private var powerActionButtons: some View {
+        let isPending = viewModel.isPowerTransitionPending
+        let onTitle = viewModel.isTurningOn ? "Startet..." : "Einschalten"
+        let offTitle = viewModel.isTurningOff ? "Stoppt..." : "Ausschalten"
+        
+        HStack(spacing: 14) {
+            ModernActionButton(title: onTitle, icon: "power", color: .green) {
+                viewModel.turnOn()
+            }
+            .disabled(isPending)
+            .opacity(isPending ? 0.6 : 1.0)
+            
+            ModernActionButton(title: offTitle, icon: "power", color: .red) {
+                showingTurnOffConfirmation = true
+            }
+            .disabled(isPending)
+            .opacity(isPending ? 0.6 : 1.0)
         }
     }
     

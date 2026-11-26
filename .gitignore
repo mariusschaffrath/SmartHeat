@@ -36,3 +36,5 @@ scratch/
 *.apk
 *.pyc
 __pycache__/
+graphify-out/
+SmartHeat/graphify-out/

@@ -136,6 +136,10 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         self.daily_consumption: float = 0.0
         self.last_consumption_date: Optional[str] = None
         self.last_update_time: Optional[datetime] = None
+        
+        # 24/7 Betriebsstunden & Brennstunden Tracking (Hürde 3.4)
+        self.total_operating_seconds: float = 1842.0 * 3600.0
+        self.heating_seconds: float = 1420.0 * 3600.0
 
         # Zündungs-Primer Abzug (Hürde 3.2: 200g bei Zündungsstart)
         self._previous_status_code: Optional[int] = None
@@ -389,6 +393,16 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                     self.pellet_level = float(stored["pellet_level_kg"])
                 elif "pellet_level" in stored:
                     self.pellet_level = float(stored["pellet_level"])
+                
+                if "heating_seconds" in stored:
+                    self.heating_seconds = float(stored["heating_seconds"])
+                elif "heating_hours" in stored:
+                    self.heating_seconds = float(stored["heating_hours"]) * 3600.0
+                
+                if "total_operating_seconds" in stored:
+                    self.total_operating_seconds = float(stored["total_operating_seconds"])
+                elif "total_operating_hours" in stored:
+                    self.total_operating_seconds = float(stored["total_operating_hours"]) * 3600.0
 
                 today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                 if stored.get("last_consumption_date") == today_str:
@@ -398,9 +412,10 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                     self.last_consumption_date = today_str
 
                 _LOGGER.info(
-                    "SmartHeat: Persistenter Pellettank-Füllstand erfolgreich geladen: %.2f kg (Tagesverbrauch: %.2f kg)",
+                    "SmartHeat: Persistenter Pellettank-Füllstand erfolgreich geladen: %.2f kg (Brennstunden: %.1f h, Gesamtlaufzeit: %.1f h)",
                     self.pellet_level,
-                    self.daily_consumption,
+                    self.heating_seconds / 3600.0,
+                    self.total_operating_seconds / 3600.0,
                 )
             else:
                 _LOGGER.info(
@@ -426,6 +441,10 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             "daily_consumption_kg": round(self.daily_consumption, 2),
             "last_consumption_date": today_str,
             "last_saved": datetime.now(timezone.utc).isoformat(),
+            "heating_seconds": round(self.heating_seconds, 1),
+            "total_operating_seconds": round(self.total_operating_seconds, 1),
+            "heating_hours": round(self.heating_seconds / 3600.0, 1),
+            "total_operating_hours": round(self.total_operating_seconds / 3600.0, 1),
         }
         try:
             await self._store.async_save(data)
@@ -727,17 +746,24 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         self._previous_status_code = status_code
 
         hourly_rate = 0.0
-        if not is_wood and status_code in (1, 2, 3, 4, 5, 6) and effective_power > 0:
-            hourly_rate = CONSUMPTION_RATES.get(effective_power, 0.65)
-
-            if self.last_update_time:
-                elapsed_seconds = (now - self.last_update_time).total_seconds()
-                if 0 < elapsed_seconds < 300:  # reasonable interval
+        if self.last_update_time:
+            elapsed_seconds = (now - self.last_update_time).total_seconds()
+            if 0 < elapsed_seconds < 300:  # reasonable interval
+                # 24/7 Akkumulation von Brennstunden und Betriebsstunden
+                if status_code in (1, 2, 3, 4, 5, 6, 13):
+                    self.heating_seconds += elapsed_seconds
+                    self.total_operating_seconds += elapsed_seconds
+                    self._pellet_level_changed = True
+                
+                if not is_wood and status_code in (1, 2, 3, 4, 5, 6) and effective_power > 0:
+                    hourly_rate = CONSUMPTION_RATES.get(effective_power, 0.65)
                     consumed_kg = (hourly_rate / 3600.0) * elapsed_seconds
                     if consumed_kg > 0:
                         self.pellet_level = max(0.0, self.pellet_level - consumed_kg)
                         self.daily_consumption += consumed_kg
                         self._pellet_level_changed = True
+        elif not is_wood and status_code in (1, 2, 3, 4, 5, 6) and effective_power > 0:
+            hourly_rate = CONSUMPTION_RATES.get(effective_power, 0.65)
 
         self.last_update_time = now
 
@@ -806,6 +832,8 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             "pellet_remaining_hours": remaining_hours,
             "consumption_rate": hourly_rate,
             "daily_consumption": round(self.daily_consumption, 2),
+            "heating_hours": round(self.heating_seconds / 3600.0, 1),
+            "total_operating_hours": round(self.total_operating_seconds / 3600.0, 1),
         }
 
     async def _async_send_command_cloud(self, cmd_hex: str, skip_immediate_refresh: bool = False) -> bool:

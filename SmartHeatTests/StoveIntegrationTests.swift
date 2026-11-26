@@ -925,5 +925,88 @@ final class StoveIntegrationTests: XCTestCase {
         vm.pausePolling()
         XCTAssertFalse(vm.isSyncing)
     }
+    
+    // MARK: - PRIORITÄT 8: Optimistic State Machine & No-Jitter Tests
+    func testOptimisticPowerTransitionsAndNoJitter() {
+        let vm = StoveViewModel()
+        vm.pausePolling()
+        defer { vm.pausePolling() }
+        
+        // 1. Initialzustand: Aus
+        vm.operationalState = .off
+        vm.stoveStatus = "Aus"
+        XCTAssertNil(vm.pendingPowerTransition)
+        XCTAssertFalse(vm.isPowerTransitionPending)
+        XCTAssertEqual(vm.statusDisplayTitle, "Aus")
+        
+        // 2. Einschalten aufrufen
+        vm.turnOn()
+        XCTAssertTrue(vm.isPowerTransitionPending)
+        XCTAssertEqual(vm.operationalState, .igniting)
+        XCTAssertEqual(vm.statusDisplayTitle, "Wird gestartet...")
+        
+        // 3. Eintreffendes Telemetrie-Paket mit altem Status 0 (Aus) darf UI NICHT zurücksetzen
+        let telemetryStillOff = [
+            "1000010000000007160300d704000000008801", // Status 00 (Aus)
+            "0c81013100010b060501000000b401"
+        ]
+        vm.updateTelemetry(values: telemetryStillOff, source: "Test")
+        XCTAssertEqual(vm.operationalState, .igniting, "Optimistic State Machine darf bei eintreffendem Status 0 NICHT auf Aus zurückspringen!")
+        XCTAssertTrue(vm.isPowerTransitionPending)
+        
+        // 4. Eintreffendes Telemetrie-Paket mit Status 1 (Zündung bestätigt)
+        let telemetryIgniting = [
+            "1000010000010007160300d704000000018801", // Status 01 (Zündung 1)
+            "0c81013100010b060501000000b401"
+        ]
+        vm.updateTelemetry(values: telemetryIgniting, source: "Test")
+        XCTAssertNil(vm.pendingPowerTransition, "Nach Quittierung durch Ofen muss Pending Transition aufgelöst sein")
+        XCTAssertEqual(vm.operationalState, .igniting)
+        XCTAssertEqual(vm.stoveStatus, "Zündung Phase 1")
+        
+        // 5. Ausschalten aufrufen
+        vm.operationalState = .on
+        vm.stoveStatus = "Heizbetrieb"
+        vm.turnOff()
+        XCTAssertTrue(vm.isPowerTransitionPending)
+        XCTAssertEqual(vm.operationalState, .off)
+        XCTAssertEqual(vm.statusDisplayTitle, "Wird ausgeschaltet...")
+        
+        // 6. Eintreffendes Telemetrie-Paket mit altem Status 5 (Heizbetrieb) darf UI NICHT zurücksetzen
+        let telemetryStillOn = [
+            "1000010000050007160300d704000000028801", // Status 05 (Heizbetrieb)
+            "0c81013100010b060501000000b401"
+        ]
+        vm.updateTelemetry(values: telemetryStillOn, source: "Test")
+        XCTAssertEqual(vm.operationalState, .off, "Optimistic State Machine darf bei eintreffendem Status 5 NICHT auf Ein zurückspringen!")
+        XCTAssertTrue(vm.isPowerTransitionPending)
+        
+        // 7. Eintreffendes Telemetrie-Paket mit Status 7 (Ausbrand bestätigt)
+        let telemetryBurnout = [
+            "1000010000070007160300d704000000008801", // Status 07 (Ausbrand)
+            "0c81013100010b060501000000b401"
+        ]
+        vm.updateTelemetry(values: telemetryBurnout, source: "Test")
+        XCTAssertNil(vm.pendingPowerTransition)
+        XCTAssertEqual(vm.operationalState, .off)
+        XCTAssertEqual(vm.stoveStatus, "Ausbrand")
+        
+        // 8. Sekunden-Persistenz & Wartungsintervall ohne vollen Stundensprung
+        UserDefaults.standard.removeObject(forKey: StoveViewModel.diagnosticsStorageKey)
+        vm.diagnostics = StoveDiagnostics(totalOperatingHours: 100, heatingHours: 80, ignitionCount: 10, serviceHoursLimit: 2000)
+        vm.saveDiagnostics()
+        
+        // Simuliere 30 Sekunden Brenndauer
+        vm.updateDiagnosticsTracking(statusCode: 5, deltaSeconds: 30.0)
+        XCTAssertEqual(vm.diagnostics.heatingSeconds, 80.0 * 3600.0 + 30.0)
+        
+        // Pause Polling (simuliert App in den Hintergrund schicken)
+        vm.pausePolling()
+        
+        // Prüfe ob die Sekunden in UserDefaults persistiert wurden
+        let restoredVm = StoveViewModel()
+        restoredVm.pausePolling()
+        XCTAssertEqual(restoredVm.diagnostics.heatingSeconds, 80.0 * 3600.0 + 30.0, accuracy: 0.1, "Aufgelaufene Sekunden müssen beim Backgrounding gespeichert werden")
+    }
 }
 
