@@ -8,6 +8,6 @@ PRODUCT_BUNDLE_IDENTIFIER = com.mars.SmartHeat
 CODE_SIGN_STYLE = Automatic
 CODE_SIGN_IDENTITY = Apple Development
 
-// iOS Deployment Target (Unterstützung ab 16.7.15)
-IPHONEOS_DEPLOYMENT_TARGET = 16.7.15
+// iOS Deployment Target (Unterstützung ab 27.0)
+IPHONEOS_DEPLOYMENT_TARGET = 27.0
 TARGETED_DEVICE_FAMILY = 1,2

@@ -1,7 +1,7 @@
 # 🔥 SmartHeat – Dielle & 4Heat Smart Heating System (iOS & Home Assistant)
 
 [![Swift](https://img.shields.io/badge/Swift-6.0-orange.svg)](https://swift.org)
-[![iOS](https://img.shields.io/badge/iOS-16.0%2B-blue.svg)](https://developer.apple.com/ios/)
+[![iOS](https://img.shields.io/badge/iOS-27.0%2B-blue.svg)](https://developer.apple.com/ios/)
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B-lightgrey.svg)](https://developer.apple.com/macos/)
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-Custom%20Component-blue.svg)](https://www.home-assistant.io)
 [![Protocol](https://img.shields.io/badge/Protocol-Dielle%202ways%20(Local%20%2B%20Cloud)-green.svg)](#-dielle-2ways-protokoll-architektur)
