@@ -111,14 +111,14 @@ public class TemperatureHistoryManager: ObservableObject {
     
     public var todayRoomMin: Double {
         let pts = todayRoomPoints
-        guard !pts.isEmpty else { return 19.8 }
-        return pts.map(\.temperature).min() ?? 19.8
+        guard !pts.isEmpty else { return 0.0 }
+        return pts.map(\.temperature).min() ?? 0.0
     }
     
     public var todayRoomMax: Double {
         let pts = todayRoomPoints
-        guard !pts.isEmpty else { return 22.8 }
-        return pts.map(\.temperature).max() ?? 22.8
+        guard !pts.isEmpty else { return 0.0 }
+        return pts.map(\.temperature).max() ?? 0.0
     }
     
     // MARK: - Filtered Series for Exhaust Temp
@@ -139,13 +139,13 @@ public class TemperatureHistoryManager: ObservableObject {
     
     public var exhaustPeakToday: Double {
         let pts = todayExhaustPoints
-        guard !pts.isEmpty else { return 182.0 }
-        return pts.map(\.temperature).max() ?? 182.0
+        guard !pts.isEmpty else { return 0.0 }
+        return pts.map(\.temperature).max() ?? 0.0
     }
     
     public var exhaustOperatingAvg: Double {
         let active = todayExhaustPoints.filter { $0.temperature >= 60.0 }
-        guard !active.isEmpty else { return 142.0 }
+        guard !active.isEmpty else { return 0.0 }
         return active.map(\.temperature).reduce(0.0, +) / Double(active.count)
     }
     
@@ -198,6 +198,18 @@ public class TemperatureHistoryManager: ObservableObject {
     }
     
     private func loadHistory() {
+        // Migration: Einmaliges Säubern alter synthetischer Demodaten
+        if UserDefaults.standard.bool(forKey: "purged_synthetic_mock_history_v1") == false {
+            UserDefaults.standard.set(true, forKey: "purged_synthetic_mock_history_v1")
+            UserDefaults.standard.removeObject(forKey: roomHistoryKey)
+            UserDefaults.standard.removeObject(forKey: exhaustHistoryKey)
+            if let rUrl = roomHistoryFileURL { try? FileManager.default.removeItem(at: rUrl) }
+            if let eUrl = exhaustHistoryFileURL { try? FileManager.default.removeItem(at: eUrl) }
+            self.roomTempHistory = []
+            self.exhaustTempHistory = []
+            return
+        }
+        
         // 1. Primär: Datei-basierter Cache
         if let url = roomHistoryFileURL, let data = try? Data(contentsOf: url),
            let points = try? JSONDecoder().decode([TemperaturePoint].self, from: data), !points.isEmpty {
@@ -218,103 +230,5 @@ public class TemperatureHistoryManager: ObservableObject {
             self.exhaustTempHistory = points
             UserDefaults.standard.removeObject(forKey: exhaustHistoryKey)
         }
-    }
-    
-    // MARK: - Synthetic Seed Data
-    
-    public func seedInitialDataIfNeeded(currentRoom: Double = 21.6, currentExhaust: Double = 135.0, targetRoom: Double = 22.0) {
-        if roomTempHistory.count < 15 {
-            seedRoomHistory(current: currentRoom, target: targetRoom)
-        }
-        if exhaustTempHistory.count < 15 {
-            seedExhaustHistory(current: currentExhaust)
-        }
-    }
-    
-    private func seedRoomHistory(current: Double, target: Double) {
-        var points: [TemperaturePoint] = []
-        let calendar = Calendar.current
-        let now = Date()
-        let baseTarget = target > 15.0 ? target : 22.0
-        
-        // Generate hourly points for the past 30 days
-        for dayOffset in (0...30).reversed() {
-            guard let dayDate = calendar.date(byAdding: .day, value: -dayOffset, to: now) else { continue }
-            let dayStart = calendar.startOfDay(for: dayDate)
-            
-            // Generate realistic diurnal rhythm (night drop, morning heating, stable day, evening)
-            for hour in stride(from: 0, to: 24, by: 2) {
-                guard let pointDate = calendar.date(byAdding: .hour, value: hour, to: dayStart) else { continue }
-                if pointDate > now { continue }
-                
-                let hourD = Double(hour)
-                let tempVariation: Double
-                if hourD >= 0 && hourD < 6 {
-                    // Nachtabsenkung: 19.4°C - 20.2°C
-                    tempVariation = -1.8 + sin(hourD * .pi / 6.0) * 0.4
-                } else if hourD >= 6 && hourD < 9 {
-                    // Morgenaufheizung
-                    tempVariation = -1.0 + ((hourD - 6.0) / 3.0) * 1.5
-                } else if hourD >= 9 && hourD < 22 {
-                    // Behaglicher Tagesbetrieb: ~21.5°C - 22.4°C
-                    tempVariation = 0.2 + sin((hourD - 9.0) * .pi / 13.0) * 0.4
-                } else {
-                    // Abkühlphase ab 22 Uhr
-                    tempVariation = -0.5 - ((hourD - 22.0) / 2.0) * 0.8
-                }
-                
-                let randomJitter = Double.random(in: -0.2...0.25)
-                let simulatedTemp = min(24.0, max(18.5, baseTarget + tempVariation + randomJitter))
-                points.append(TemperaturePoint(date: pointDate, temperature: (simulatedTemp * 10).rounded() / 10))
-            }
-        }
-        
-        // Append current actual reading as newest point
-        points.append(TemperaturePoint(date: now, temperature: current > 5.0 ? current : baseTarget))
-        self.roomTempHistory = points.sorted { $0.date < $1.date }
-        saveHistory()
-    }
-    
-    private func seedExhaustHistory(current: Double) {
-        var points: [TemperaturePoint] = []
-        let calendar = Calendar.current
-        let now = Date()
-        
-        // Generate points for the past 7 days (heating cycles morning and evening)
-        for dayOffset in (0...7).reversed() {
-            guard let dayDate = calendar.date(byAdding: .day, value: -dayOffset, to: now) else { continue }
-            let dayStart = calendar.startOfDay(for: dayDate)
-            
-            for hour in stride(from: 0, to: 24, by: 1) {
-                guard let pointDate = calendar.date(byAdding: .hour, value: hour, to: dayStart) else { continue }
-                if pointDate > now { continue }
-                
-                let hourD = Double(hour)
-                let exhaustTemp: Double
-                
-                // Morning burn: 06:00 to 10:00
-                if hourD >= 6 && hourD <= 10 {
-                    if hourD == 6 { exhaustTemp = 85.0 + Double.random(in: 0...15) } // Zündung
-                    else if hourD == 7 { exhaustTemp = 165.0 + Double.random(in: -10...15) } // Peak
-                    else { exhaustTemp = 145.0 + Double.random(in: -8...10) } // Modulation
-                }
-                // Evening burn: 17:00 to 22:00
-                else if hourD >= 17 && hourD <= 22 {
-                    if hourD == 17 { exhaustTemp = 92.0 + Double.random(in: 0...20) }
-                    else if hourD == 18 { exhaustTemp = 175.0 + Double.random(in: -8...12) }
-                    else { exhaustTemp = 150.0 + Double.random(in: -10...12) }
-                }
-                // Standby / Off
-                else {
-                    exhaustTemp = 26.0 + Double.random(in: -2...4)
-                }
-                
-                points.append(TemperaturePoint(date: pointDate, temperature: exhaustTemp.rounded()))
-            }
-        }
-        
-        points.append(TemperaturePoint(date: now, temperature: current > 15.0 ? current : 138.0))
-        self.exhaustTempHistory = points.sorted { $0.date < $1.date }
-        saveHistory()
     }
 }

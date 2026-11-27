@@ -52,7 +52,7 @@ nonisolated public struct CloudStoveData: Codable, Sendable {
     }
     
     /// Parses 2ways / syevo hex array matching official Dielle SERVIZI2W logic
-    public func getMappedValues() -> (room: Double, exhaust: Double, target: Double, water: Double, pressure: Double, status: Int, powerLevel: Int, effectivePower: Int, flurFan: Int, kanal1: Int, kanal2: Int, isWood: Bool, errorCode: Int)? {
+    public func getMappedValues() -> (room: Double, exhaust: Double, target: Double, water: Double, pressure: Double, status: Int, powerLevel: Int, effectivePower: Int, flurFan: Int, kanal1: Int, kanal2: Int, isWood: Bool, errorCode: Int, isHardwareServiceDue: Bool, isHardwareCleaningDue: Bool)? {
         guard let array = Values, !array.isEmpty else { return nil }
         
         var room: Double = 0
@@ -68,6 +68,8 @@ nonisolated public struct CloudStoveData: Codable, Sendable {
         var combustionFan1: Int = 1
         var isWood: Bool = false
         var errorCode: Int = 0
+        var isHardwareServiceDue: Bool = false
+        var isHardwareCleaningDue: Bool = false
         
         for (index, block) in array.enumerated() {
             // 1. Block 0 or prefix "10" (0x10 = 519_MAINVALUES)
@@ -164,6 +166,14 @@ nonisolated public struct CloudStoveData: Codable, Sendable {
                         exhaust = Double(rawVal) * mult
                     } else if sensorId == "fff7" && room == 0 { // Room temp sensor (30006)
                         room = Double(rawVal) * mult
+                    } else if sensorId == "ffdf" { // SERVICE 4WEB (Register 0312FFDF)
+                        if rawVal > 0 {
+                            isHardwareServiceDue = true
+                        }
+                    } else if sensorId == "ffde" { // CLEANING 4WEB (Register 0312FFDE)
+                        if rawVal > 0 {
+                            isHardwareCleaningDue = true
+                        }
                     }
                 }
             }
@@ -247,7 +257,12 @@ nonisolated public struct CloudStoveData: Codable, Sendable {
             }
         }
         
-        return (room, exhaust, target, water, pressure, status, powerLevel, effectivePower, flurFan, kanal1, kanal2, isWood, errorCode)
+        // Motherboard hardware service alarm (Er55: Service / Er40: Bedienung)
+        if errorCode == 55 || errorCode == 40 {
+            isHardwareServiceDue = true
+        }
+        
+        return (room, exhaust, target, water, pressure, status, powerLevel, effectivePower, flurFan, kanal1, kanal2, isWood, errorCode, isHardwareServiceDue, isHardwareCleaningDue)
     }
     
     private func extractSignedInt16(from hex: String, start: Int) -> Int? {

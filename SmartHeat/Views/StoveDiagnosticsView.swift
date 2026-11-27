@@ -11,6 +11,9 @@ struct StoveDiagnosticsView: View {
     @ObservedObject var viewModel: StoveViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var showingResetAlert = false
+    @State private var showingCalibrationSheet = false
+    @State private var inputTotalHours: String = ""
+    @State private var inputHeatingHours: String = ""
     
     private var diagnostics: StoveDiagnostics {
         viewModel.diagnostics
@@ -67,6 +70,78 @@ struct StoveDiagnosticsView: View {
         } message: {
             Text("Möchtest du die 2.000-Stunden-Inspektion als durchgeführt markieren? Der Intervallzähler wird ab den aktuellen \(diagnostics.totalOperatingHours) Betriebsstunden für die nächsten 2.000 Stunden neu gestartet.")
         }
+        .sheet(isPresented: $showingCalibrationSheet) {
+            calibrationSheetView
+        }
+    }
+    
+    // MARK: - Calibration Sheet
+    private var calibrationSheetView: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Echte Ofendaten", systemImage: "info.circle.fill")
+                            .font(.headline)
+                            .foregroundColor(.blue)
+                        Text("Da das WLAN-Modul (WiFi4Heat) keine fortlaufenden Betriebsstunden übermittelt, kannst du hier die echten Werte vom LCD-Display deines Ofens eintragen (Menü -> Einstellungen -> Betriebsstunden / Ore Lavoro).")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+                
+                Section(header: Text("Zählerstände am Ofendisplay")) {
+                    HStack {
+                        Text("Gesamtlaufzeit:")
+                        Spacer()
+                        TextField("z.B. 450", text: $inputTotalHours)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                        Text("h")
+                            .foregroundColor(.secondary)
+                    }
+                    
+                    HStack {
+                        Text("Heizstunden (optional):")
+                        Spacer()
+                        TextField("z.B. 380", text: $inputHeatingHours)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                        Text("h")
+                            .foregroundColor(.secondary)
+                    }
+                }
+                
+                Section {
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        if let total = Int(inputTotalHours.trimmingCharacters(in: .whitespaces)) {
+                            let heating = Int(inputHeatingHours.trimmingCharacters(in: .whitespaces))
+                            viewModel.calibrateOperatingHours(totalHours: total, heatingHours: heating)
+                            showingCalibrationSheet = false
+                        }
+                    }) {
+                        HStack {
+                            Spacer()
+                            Text("Speichern & Abgleichen")
+                                .bold()
+                            Spacer()
+                        }
+                    }
+                    .disabled(Int(inputTotalHours.trimmingCharacters(in: .whitespaces)) == nil)
+                }
+            }
+            .navigationTitle("Ofen-Stunden abgleichen")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") {
+                        showingCalibrationSheet = false
+                    }
+                }
+            }
+        }
     }
     
     // MARK: - Service Hero Card
@@ -83,10 +158,18 @@ struct StoveDiagnosticsView: View {
                         serviceStatusBadge
                     }
                     
-                    if diagnostics.isServiceDue {
+                    if diagnostics.isHardwareServiceDue {
+                        Text("Hardware: Wartung fällig!")
+                            .font(.title2.bold())
+                            .foregroundColor(.red)
+                    } else if diagnostics.isServiceDue {
                         Text("Inspektion fällig!")
                             .font(.title2.bold())
                             .foregroundColor(.red)
+                    } else if diagnostics.totalOperatingHours == 0 {
+                        Text("Noch nicht kalibriert")
+                            .font(.title2.bold())
+                            .foregroundColor(.secondary)
                     } else if diagnostics.isServiceImminent {
                         Text("Noch \(diagnostics.hoursUntilService) Stunden")
                             .font(.title2.bold())
@@ -125,6 +208,35 @@ struct StoveDiagnosticsView: View {
                 }
             }
             
+            // Hardware Status Banners
+            if diagnostics.isHardwareServiceDue {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.octagon.fill")
+                        .foregroundColor(.red)
+                    Text("Ofen-Hardware meldet Service-Bedarf (Er55 / Block 14)")
+                        .font(.caption.bold())
+                        .foregroundColor(.red)
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+            
+            if diagnostics.isHardwareCleaningDue {
+                HStack(spacing: 8) {
+                    Image(systemName: "bubbles.and.sparkles.fill")
+                        .foregroundColor(.orange)
+                    Text("Ofen-Hardware meldet Reinigungs-Bedarf (Block 15)")
+                        .font(.caption.bold())
+                        .foregroundColor(.orange)
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+            
             // Linear Progress Bar
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
@@ -158,25 +270,49 @@ struct StoveDiagnosticsView: View {
                 }
             }
             
-            Button(action: {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                showingResetAlert = true
-            }) {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.counterclockwise.circle.fill")
-                        .font(.subheadline.bold())
-                    Text(diagnostics.isServiceDue ? "2.000h Wartung jetzt quittieren" : "Wartungsintervall zurücksetzen")
-                        .font(.subheadline.bold())
+            HStack(spacing: 10) {
+                Button(action: {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    inputTotalHours = diagnostics.totalOperatingHours > 0 ? "\(diagnostics.totalOperatingHours)" : ""
+                    inputHeatingHours = diagnostics.heatingHours > 0 ? "\(diagnostics.heatingHours)" : ""
+                    showingCalibrationSheet = true
+                }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "slider.horizontal.below.rectangle")
+                            .font(.subheadline.bold())
+                        Text("Stunden abgleichen")
+                            .font(.subheadline.bold())
+                    }
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.orange.opacity(0.85))
+                    )
                 }
-                .foregroundColor(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(diagnostics.isServiceDue ? Color.red.opacity(0.85) : Color.blue.opacity(0.75))
-                )
+                .buttonStyle(LiquidScaleButtonStyle())
+                
+                Button(action: {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    showingResetAlert = true
+                }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.counterclockwise.circle.fill")
+                            .font(.subheadline.bold())
+                        Text(diagnostics.isServiceDue ? "Quittieren" : "Reset")
+                            .font(.subheadline.bold())
+                    }
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(diagnostics.isServiceDue ? Color.red.opacity(0.85) : Color.blue.opacity(0.75))
+                    )
+                }
+                .buttonStyle(LiquidScaleButtonStyle())
             }
-            .buttonStyle(LiquidScaleButtonStyle())
         }
         .padding(18)
         .liquidGlass(
@@ -192,7 +328,7 @@ struct StoveDiagnosticsView: View {
             Circle()
                 .fill(diagnostics.isServiceDue ? Color.red : (diagnostics.isServiceImminent ? Color.orange : Color.green))
                 .frame(width: 6, height: 6)
-            Text(diagnostics.isServiceDue ? "Fällig" : (diagnostics.isServiceImminent ? "Bald fällig" : "OK"))
+            Text(diagnostics.isServiceDue ? "Fällig" : (diagnostics.isServiceImminent ? "Bald fällig" : (diagnostics.totalOperatingHours == 0 ? "Nicht kalibriert" : "OK")))
                 .font(.caption2.bold())
                 .foregroundColor(diagnostics.isServiceDue ? .red : (diagnostics.isServiceImminent ? .orange : .green))
         }
@@ -273,8 +409,8 @@ struct StoveDiagnosticsView: View {
             
             Divider().opacity(0.3)
             
-            detailRow(title: "Steuerungs-Platine", value: diagnostics.boardCode)
-            detailRow(title: "Firmware-Version", value: diagnostics.firmwareVersion)
+            detailRow(title: "Steuerungs-Platine", value: diagnostics.boardCode != "-" ? diagnostics.boardCode : "D1000 - \(viewModel.deviceId)")
+            detailRow(title: "Firmware-Version", value: diagnostics.firmwareVersion != "-" ? diagnostics.firmwareVersion : "TiEmme (Profile SYEVO)")
             detailRow(title: "Protokoll-Standard", value: "Dielle 2ways (SERVIZI2W)")
             detailRow(title: "Ofenmodell", value: "Dielle Ghibli Hybrid Kombi 10 kW")
             detailRow(title: "Feuerungssystem", value: "Hybrid-Automatik (Pellet & Holz)")

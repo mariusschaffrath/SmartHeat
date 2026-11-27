@@ -19,19 +19,23 @@ public struct StoveDiagnostics: Codable, Equatable {
     public var heatingSeconds: Double
     public var lastServiceOperatingHours: Int
     public var lastServiceDate: Date?
+    public var isHardwareServiceDue: Bool
+    public var isHardwareCleaningDue: Bool
     
     public init(
-        totalOperatingHours: Int = 1842,
-        heatingHours: Int = 1420,
-        ignitionCount: Int = 487,
+        totalOperatingHours: Int = 0,
+        heatingHours: Int = 0,
+        ignitionCount: Int = 0,
         serviceHoursLimit: Int = 2000,
-        firmwareVersion: String = "TiEmme v01.03",
-        boardCode: String = "D1000 - 25016460",
+        firmwareVersion: String = "-",
+        boardCode: String = "-",
         recipeNumber: Int = 1,
         totalOperatingSeconds: Double? = nil,
         heatingSeconds: Double? = nil,
         lastServiceOperatingHours: Int = 0,
-        lastServiceDate: Date? = nil
+        lastServiceDate: Date? = nil,
+        isHardwareServiceDue: Bool = false,
+        isHardwareCleaningDue: Bool = false
     ) {
         self.totalOperatingHours = totalOperatingHours
         self.heatingHours = heatingHours
@@ -44,23 +48,27 @@ public struct StoveDiagnostics: Codable, Equatable {
         self.heatingSeconds = heatingSeconds ?? Double(heatingHours * 3600)
         self.lastServiceOperatingHours = lastServiceOperatingHours
         self.lastServiceDate = lastServiceDate
+        self.isHardwareServiceDue = isHardwareServiceDue
+        self.isHardwareCleaningDue = isHardwareCleaningDue
     }
     
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let total = try container.decodeIfPresent(Int.self, forKey: .totalOperatingHours) ?? 1842
-        let heating = try container.decodeIfPresent(Int.self, forKey: .heatingHours) ?? 1420
+        let total = try container.decodeIfPresent(Int.self, forKey: .totalOperatingHours) ?? 0
+        let heating = try container.decodeIfPresent(Int.self, forKey: .heatingHours) ?? 0
         self.totalOperatingHours = total
         self.heatingHours = heating
-        self.ignitionCount = try container.decodeIfPresent(Int.self, forKey: .ignitionCount) ?? 487
+        self.ignitionCount = try container.decodeIfPresent(Int.self, forKey: .ignitionCount) ?? 0
         self.serviceHoursLimit = try container.decodeIfPresent(Int.self, forKey: .serviceHoursLimit) ?? 2000
-        self.firmwareVersion = try container.decodeIfPresent(String.self, forKey: .firmwareVersion) ?? "TiEmme v01.03"
-        self.boardCode = try container.decodeIfPresent(String.self, forKey: .boardCode) ?? "D1000 - 25016460"
+        self.firmwareVersion = try container.decodeIfPresent(String.self, forKey: .firmwareVersion) ?? "-"
+        self.boardCode = try container.decodeIfPresent(String.self, forKey: .boardCode) ?? "-"
         self.recipeNumber = try container.decodeIfPresent(Int.self, forKey: .recipeNumber) ?? 1
         self.totalOperatingSeconds = try container.decodeIfPresent(Double.self, forKey: .totalOperatingSeconds) ?? Double(total * 3600)
         self.heatingSeconds = try container.decodeIfPresent(Double.self, forKey: .heatingSeconds) ?? Double(heating * 3600)
         self.lastServiceOperatingHours = try container.decodeIfPresent(Int.self, forKey: .lastServiceOperatingHours) ?? 0
         self.lastServiceDate = try container.decodeIfPresent(Date.self, forKey: .lastServiceDate)
+        self.isHardwareServiceDue = try container.decodeIfPresent(Bool.self, forKey: .isHardwareServiceDue) ?? false
+        self.isHardwareCleaningDue = try container.decodeIfPresent(Bool.self, forKey: .isHardwareCleaningDue) ?? false
     }
     
     /// Laufende Betriebsstunden seit der letzten durchgeführten Wartung
@@ -90,12 +98,12 @@ public struct StoveDiagnostics: Codable, Equatable {
     
     /// True if service is imminent (<= 200 hours) or overdue
     public var isServiceImminent: Bool {
-        hoursUntilService <= 200
+        isHardwareServiceDue || (totalOperatingHours > 0 && hoursUntilService <= 200)
     }
     
-    /// True if 2000h service is overdue
+    /// True if 2000h service is overdue or triggered by stove hardware
     public var isServiceDue: Bool {
-        hoursUntilService == 0
+        isHardwareServiceDue || (totalOperatingHours > 0 && hoursUntilService == 0)
     }
     
     /// Setzt das Wartungsintervall zurück und startet den 2.000h Zyklus ab den aktuellen Betriebsstunden neu

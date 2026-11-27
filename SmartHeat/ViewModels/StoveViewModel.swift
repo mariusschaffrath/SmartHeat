@@ -119,9 +119,16 @@ class StoveViewModel: ObservableObject {
     func loadDiagnostics() {
         if let data = UserDefaults.standard.data(forKey: Self.diagnosticsStorageKey),
            let saved = try? JSONDecoder().decode(StoveDiagnostics.self, from: data) {
-            self.diagnostics = saved
+            // Alte synthetische Mock-Basis säubern, falls noch nie vom Ofendisplay kalibriert wurde
+            let isOldDefault = UserDefaults.standard.bool(forKey: "stove_diagnostics_calibrated") == false && (1842...1850).contains(saved.totalOperatingHours)
+            if isOldDefault {
+                self.diagnostics = StoveDiagnostics(totalOperatingHours: 0, heatingHours: 0, ignitionCount: 0)
+                saveDiagnostics()
+            } else {
+                self.diagnostics = saved
+            }
         } else {
-            self.diagnostics = StoveDiagnostics()
+            self.diagnostics = StoveDiagnostics(totalOperatingHours: 0, heatingHours: 0, ignitionCount: 0)
         }
     }
     
@@ -398,11 +405,6 @@ class StoveViewModel: ObservableObject {
         Task { [weak self] in
             await self?.evaluateConnectionPath()
         }
-        historyManager.seedInitialDataIfNeeded(
-            currentRoom: currentTemp > 0 ? currentTemp : 21.6,
-            currentExhaust: exhaustTemp > 0 ? exhaustTemp : 135.0,
-            targetRoom: targetTemp
-        )
         
         if haService.isEnabled && !haService.accessToken.isEmpty {
             Task { [weak self] in
@@ -647,7 +649,28 @@ class StoveViewModel: ObservableObject {
         }
     }
     
-    // MARK: - Service Maintenance Reset
+    // MARK: - Service Maintenance Reset & Calibration
+    /// Gleicht die Betriebsstunden mit dem echten LCD-Display des Ofens ab
+    func calibrateOperatingHours(totalHours: Int, heatingHours: Int? = nil) {
+        let validTotal = max(0, totalHours)
+        diagnostics.totalOperatingHours = validTotal
+        diagnostics.totalOperatingSeconds = Double(validTotal * 3600)
+        
+        if let h = heatingHours {
+            let validHeating = max(0, h)
+            diagnostics.heatingHours = validHeating
+            diagnostics.heatingSeconds = Double(validHeating * 3600)
+        } else if diagnostics.heatingHours > validTotal {
+            diagnostics.heatingHours = validTotal
+            diagnostics.heatingSeconds = Double(validTotal * 3600)
+        }
+        
+        UserDefaults.standard.set(true, forKey: "stove_diagnostics_calibrated")
+        saveDiagnostics()
+        objectWillChange.send()
+        print("SERVICE: Betriebsstunden erfolgreich mit Ofendisplay auf \(validTotal)h kalibriert.")
+    }
+    
     /// Quittiert die durchgeführte 2.000h Wartung und startet das Intervall neu
     func resetServiceMaintenance() {
         diagnostics.resetService(operatingHours: diagnostics.totalOperatingHours)
@@ -663,9 +686,16 @@ class StoveViewModel: ObservableObject {
         }
     }
     
-    func applyMappedValues(_ mapped: (room: Double, exhaust: Double, target: Double, water: Double, pressure: Double, status: Int, powerLevel: Int, effectivePower: Int, flurFan: Int, kanal1: Int, kanal2: Int, isWood: Bool, errorCode: Int), source: String) {
+    func applyMappedValues(_ mapped: (room: Double, exhaust: Double, target: Double, water: Double, pressure: Double, status: Int, powerLevel: Int, effectivePower: Int, flurFan: Int, kanal1: Int, kanal2: Int, isWood: Bool, errorCode: Int, isHardwareServiceDue: Bool, isHardwareCleaningDue: Bool), source: String) {
         self.currentTemp = mapped.room
         self.exhaustTemp = mapped.exhaust
+        
+        // Motherboard Hardware-Wartungsstatus synchronisieren (Block 14 / 15 / Er55)
+        if self.diagnostics.isHardwareServiceDue != mapped.isHardwareServiceDue || self.diagnostics.isHardwareCleaningDue != mapped.isHardwareCleaningDue {
+            self.diagnostics.isHardwareServiceDue = mapped.isHardwareServiceDue
+            self.diagnostics.isHardwareCleaningDue = mapped.isHardwareCleaningDue
+            self.saveDiagnostics()
+        }
         
         // Optimistic Confirmation Check for Target Temperature (verhindert Zurückspringen)
         if let pending = self.pendingTargetTemp {

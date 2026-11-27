@@ -26,6 +26,18 @@
 ## 📝 2. Execution Log & Changelog
 
 - **2026-11-27:**
+  - **Bereinigung sämtlicher Mock- & Beispieldaten:**
+    - Entfernung der synthetischen Standardwerte (1842h Gesamtlaufzeit, 1420h Heizzeit, 487 Zündungen) in `StoveDiagnostics`, `StoveViewModel` und Home Assistant `coordinator.py`.
+    - Vollständige Eliminierung des synthetischen 30-Tage-Temperaturgenerators (`seedInitialDataIfNeeded`, `seedRoomHistory`, `seedExhaustHistory`) in `TemperatureHistoryManager`. Alle Temperaturstatistiken (Min/Max/Peak/Avg) basieren nun ausschließlich auf realen Messwerten.
+    - Entfernung von `seedInitialHistoryIfNeeded` in `StoveErrorLogManager` (keine fiktiven Demo-Fehler mehr im Verlauf).
+    - Bereinigung von fiktiven Standard-Füllständen (18 kg) in `PelletTankManager`.
+  - **Hardware-Wartungssensor-Integration (Block 14 & 15):**
+    - Direkte Dekodierung von Block 14 (`SERVICE 4WEB` - Register `0312FFDF`) und Block 15 (`CLEANING 4WEB` - Register `0312FFDE`) sowie Fehlercode Er55 in `CloudService` und `StoveSocketService`.
+    - Live-Visualisierung in `StoveDiagnosticsView`: Unabhängig von errechneten Stunden signalisiert die App sofort, wenn die TiEmme-Hauptplatine am Ofen hardwareseitig eine 2.000h-Inspektion oder Reinigung anfordert.
+  - **Ofendisplay-Kalibrierung in StoveDiagnosticsView:**
+    - Neues modales Sheet „Ofen-Stunden abgleichen“: Ermöglicht das Eintragen der echten, am physikalischen LCD-Display abgelesenen Betriebsstunden (*Ore Lavoro*) mit nahtloser Speicherung und Home Assistant Synchronisation.
+  - **Info.plist iPad-Orientierungen:**
+    - Ergänzung von `UISupportedInterfaceOrientations~ipad` zur Einhaltung der Apple HIG- und Xcode-Bundle-Validierung nach Entfernung von `UIRequiresFullScreen`.
   - **Zero-Warning & Zero-Issue Gate (27/27 Issues behoben):**
     - `Info.plist`: Entfernung des unter iOS 26+ deprecated Keys `UIRequiresFullScreen` (behebt 3 Target-Warnungen).
     - `Charts`: Migration von deprecated `proxy.plotAreaFrame` auf modernes `proxy.plotFrame` in `RoomTempDetailView` und `ExhaustTempDetailView`.

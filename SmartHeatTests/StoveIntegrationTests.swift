@@ -347,12 +347,18 @@ final class StoveIntegrationTests: XCTestCase {
         XCTAssertTrue(diag1.isServiceImminent)
         XCTAssertFalse(diag1.isServiceDue)
         
-        // Fresh stove (0 hours)
-        let diagFresh = StoveDiagnostics(totalOperatingHours: 0, serviceHoursLimit: 2000)
-        XCTAssertEqual(diagFresh.hoursUntilService, 2000)
-        XCTAssertEqual(diagFresh.serviceProgress, 0.0)
-        XCTAssertFalse(diagFresh.isServiceImminent)
-        XCTAssertFalse(diagFresh.isServiceDue)
+        // Default StoveDiagnostics must be 0 (no mock/dummy values)
+        let diagDefault = StoveDiagnostics()
+        XCTAssertEqual(diagDefault.totalOperatingHours, 0, "Default Betriebsstunden müssen 0 sein (keine Mockdaten)")
+        XCTAssertEqual(diagDefault.heatingHours, 0, "Default Heizstunden müssen 0 sein")
+        XCTAssertEqual(diagDefault.ignitionCount, 0, "Default Zündungen müssen 0 sein")
+        XCTAssertFalse(diagDefault.isHardwareServiceDue)
+        XCTAssertFalse(diagDefault.isHardwareCleaningDue)
+        
+        // Hardware service alarm trigger
+        var diagHw = StoveDiagnostics(totalOperatingHours: 400, serviceHoursLimit: 2000, isHardwareServiceDue: true)
+        XCTAssertTrue(diagHw.isServiceDue, "Hardware-Signal SERVICE 4WEB muss sofort als fällig markiert werden")
+        XCTAssertTrue(diagHw.isServiceImminent)
         
         // Due stove (exactly 2000 hours)
         let diagDue = StoveDiagnostics(totalOperatingHours: 2000, serviceHoursLimit: 2000)
@@ -1017,6 +1023,26 @@ final class StoveIntegrationTests: XCTestCase {
         let restoredVm = StoveViewModel()
         restoredVm.pausePolling()
         XCTAssertEqual(restoredVm.diagnostics.heatingSeconds, 80.0 * 3600.0 + 30.0, accuracy: 0.1, "Aufgelaufene Sekunden müssen beim Backgrounding gespeichert werden")
+        
+        // 9. Hardware-Service- und Reinigungs-Signal Dekodierung (Block 14 & 15 & Er55)
+        let servicePayload = [
+            "1000010000000007160300d704000000028801",
+            "12ffdf0001000000000100000000000000", // Block 14 SERVICE 4WEB = 1
+            "12ffde0001000000000100000000000000"  // Block 15 CLEANING 4WEB = 1
+        ]
+        let serviceData = CloudStoveData(deviceKey: nil, isOnline: true, values: nil, Values: servicePayload, data: nil)
+        let mappedService = serviceData.getMappedValues()
+        XCTAssertNotNil(mappedService)
+        XCTAssertTrue(mappedService?.isHardwareServiceDue ?? false, "Block 14 SERVICE 4WEB muss als Hardware-Service erkannt werden")
+        XCTAssertTrue(mappedService?.isHardwareCleaningDue ?? false, "Block 15 CLEANING 4WEB muss als Reinigungs-Signal erkannt werden")
+        
+        // 10. Manuelle Kalibrierung mit dem Ofendisplay
+        vm.calibrateOperatingHours(totalHours: 520, heatingHours: 410)
+        XCTAssertEqual(vm.diagnostics.totalOperatingHours, 520)
+        XCTAssertEqual(vm.diagnostics.heatingHours, 410)
+        XCTAssertEqual(vm.diagnostics.totalOperatingSeconds, 520.0 * 3600.0)
+        XCTAssertEqual(vm.diagnostics.hoursUntilService, 2000 - 520) // 1480h verbleibend
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: "stove_diagnostics_calibrated"))
     }
 }
 

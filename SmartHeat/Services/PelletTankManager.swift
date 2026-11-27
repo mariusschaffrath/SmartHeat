@@ -59,7 +59,7 @@ public class PelletTankManager: ObservableObject {
     // MARK: - Initializer
     public init() {
         self.tankCapacity = UserDefaults.standard.object(forKey: "pellet_tank_capacity") as? Double ?? Self.defaultCapacity
-        self.currentLevel = UserDefaults.standard.object(forKey: "pellet_current_level") as? Double ?? 18.0
+        self.currentLevel = UserDefaults.standard.object(forKey: "pellet_current_level") as? Double ?? 0.0
         self.bagWeight = UserDefaults.standard.object(forKey: "pellet_bag_weight") as? Double ?? Self.defaultBagWeight
         
         if let savedRefill = UserDefaults.standard.object(forKey: "pellet_last_refill") as? Double {

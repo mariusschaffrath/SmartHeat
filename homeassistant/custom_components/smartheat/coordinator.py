@@ -138,8 +138,8 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         self.last_update_time: Optional[datetime] = None
         
         # 24/7 Betriebsstunden & Brennstunden Tracking (Hürde 3.4)
-        self.total_operating_seconds: float = 1842.0 * 3600.0
-        self.heating_seconds: float = 1420.0 * 3600.0
+        self.total_operating_seconds: float = 0.0
+        self.heating_seconds: float = 0.0
 
         # Zündungs-Primer Abzug (Hürde 3.2: 200g bei Zündungsstart)
         self._previous_status_code: Optional[int] = None
@@ -403,6 +403,11 @@ class SmartHeatCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                     self.total_operating_seconds = float(stored["total_operating_seconds"])
                 elif "total_operating_hours" in stored:
                     self.total_operating_seconds = float(stored["total_operating_hours"]) * 3600.0
+                
+                # Alte synthetische 1842h-Mock-Basis bereinigen falls noch nicht kalibriert
+                if 1842.0 * 3600.0 <= self.total_operating_seconds <= 1850.0 * 3600.0 and not stored.get("calibrated", False):
+                    self.total_operating_seconds = 0.0
+                    self.heating_seconds = 0.0
 
                 today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                 if stored.get("last_consumption_date") == today_str:

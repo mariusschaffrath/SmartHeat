@@ -141,7 +141,6 @@ public class StoveErrorLogManager: ObservableObject {
     
     public init() {
         loadHistory()
-        seedInitialHistoryIfNeeded()
     }
     
     public func logError(code: String, customDetail: String? = nil) {
@@ -207,26 +206,8 @@ public class StoveErrorLogManager: ObservableObject {
     private func loadHistory() {
         if let data = UserDefaults.standard.data(forKey: storageKey),
            let list = try? JSONDecoder().decode([StoveErrorLogEntry].self, from: data) {
-            self.errorLog = list
+            // Eventuelle alte synthetische Beispieldaten säubern
+            self.errorLog = list.filter { !($0.code == "Er12" && $0.title == "Flamme im Heizbetrieb erloschen" && $0.solution == "Pellettank befüllt und Ofen neu gestartet.") }
         }
-    }
-    
-    private func seedInitialHistoryIfNeeded() {
-        guard errorLog.isEmpty else { return }
-        let calendar = Calendar.current
-        let pastDate = calendar.date(byAdding: .day, value: -3, to: Date()) ?? Date()
-        
-        let sample = StoveErrorLogEntry(
-            id: UUID(),
-            timestamp: pastDate,
-            code: "Er12",
-            title: "Flamme im Heizbetrieb erloschen",
-            detail: "Pelletvorrat war vollständig erschöpft. Ofen ging automatisch in Ausbrand.",
-            solution: "Pellettank befüllt und Ofen neu gestartet.",
-            severity: .warning,
-            isResolved: true
-        )
-        errorLog.append(sample)
-        saveHistory()
     }
 }
