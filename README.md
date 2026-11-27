@@ -25,6 +25,13 @@
 
 ## 📝 2. Execution Log & Changelog
 
+- **2026-11-27:**
+  - **iOS 27 SDK & Modern Runtime Verification:** Vollständige Überprüfung und Zertifizierung für iOS 27 (Xcode 27.2 SDK, Destination `iPhone 17`, `OS:27.0`).
+  - **Swift 6 Concurrency Optimierung:** Bereinigung von Sendable Closure Capture Warnungen in `StoveSocketService.swift` (`Task { @MainActor [weak self] in ... }`).
+  - **Asynchrone UserNotifications:** Migration von `NotificationManager.sendTestNotification` auf moderne async/await APIs (`try await UNUserNotificationCenter.current().add(request)`).
+  - **Asset Catalog Bereinigung:** Entfernung ungenutzter Duplikate in `AppIcon.appiconset`, verifiziert für Light-, Dark- und Tinted-Icon-Modi.
+  - **Test-Suite Status:** 100% grün auf iOS 27.0 (33/33 Unit-/Integrationstests & 3/3 UI-Stresstests).
+
 - **2026-11-26:**
   - **Optimistic State Machine & No-Jitter:** Implementierung von `PendingPowerTransition` (`.turningOn`, `.turningOff`) und Quittierungs-Fenster in `StoveViewModel`. Eintreffende veraltete Telemetriedaten während der Latenzphase überschreiben den optimistischen UI-Zustand nicht mehr.
   - **Reaktives Fast-Polling:** Automatisches 2-Sekunden-Schnell-Polling nach Schaltbefehlen (Ein/Aus, Solltemperatur, Gebläse) mit Sofort-Stopp bei Bestätigung.

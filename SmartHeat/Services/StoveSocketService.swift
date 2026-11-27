@@ -112,7 +112,7 @@ class StoveSocketService: ObservableObject {
         
         connection.send(content: data, completion: .contentProcessed({ [weak self] error in
             if let error = error {
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
                     print("WLAN SEND ERROR: \(error.localizedDescription)")
                     self?.activeError = StoveError.commandFailed(command: command.rawString, detail: error.localizedDescription)
                 }
@@ -134,7 +134,7 @@ class StoveSocketService: ObservableObject {
         return try await withCheckedThrowingContinuation { continuation in
             connection.send(content: data, completion: .contentProcessed { [weak self] error in
                 if let error = error {
-                    Task { @MainActor in
+                    Task { @MainActor [weak self] in
                         self?.activeError = StoveError.commandFailed(command: command.rawString, detail: error.localizedDescription)
                     }
                     continuation.resume(throwing: StoveError.commandFailed(command: command.rawString, detail: error.localizedDescription))

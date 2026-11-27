@@ -155,15 +155,14 @@ public class NotificationManager: NSObject, ObservableObject, UNUserNotification
         content.sound = .default
         
         let request = UNNotificationRequest(identifier: "smartheat.test.\(UUID().uuidString)", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request) { error in
-            DispatchQueue.main.async {
-                if let error = error {
-                    print("Test notification error: \(error.localizedDescription)")
-                    completion?(false)
-                } else {
-                    print("Test notification successfully registered")
-                    completion?(true)
-                }
+        Task {
+            do {
+                try await UNUserNotificationCenter.current().add(request)
+                print("Test notification successfully registered")
+                completion?(true)
+            } catch {
+                print("Test notification error: \(error.localizedDescription)")
+                completion?(false)
             }
         }
     }
