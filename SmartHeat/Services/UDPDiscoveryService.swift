@@ -141,7 +141,7 @@ class UDPDiscoveryService: ObservableObject {
         let params = NWParameters.udp
         params.allowLocalEndpointReuse = true
         let connection = NWConnection(host: "255.255.255.255", port: 6666, using: params)
-        connection.stateUpdateHandler = { [weak self] state in
+        connection.stateUpdateHandler = { state in
             if state == .ready {
                 connection.send(content: "4HEAT_DISCOVER".data(using: .utf8), completion: .contentProcessed({ _ in }))
             }
@@ -161,7 +161,7 @@ class UDPDiscoveryService: ObservableObject {
                 connection.start(queue: dq)
                 connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] data, _, _, _ in
                     if let data = data, let response = String(data: data, encoding: .utf8) {
-                        Task { @MainActor in
+                        Task { @MainActor [weak self] in
                             if let ip = self?.extractIP(from: response, connection: connection) {
                                 self?.addLog("Antwort von \(ip)")
                                 self?.discoveredIP = ip

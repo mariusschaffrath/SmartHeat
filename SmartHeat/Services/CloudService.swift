@@ -1,7 +1,7 @@
 import Foundation
 import Combine
 
-public struct CloudStoveData: Codable {
+nonisolated public struct CloudStoveData: Codable, Sendable {
     public let deviceKey: String?
     public let isOnline: Bool?
     public let values: [String: String]? // Fallback
@@ -59,7 +59,7 @@ public struct CloudStoveData: Codable {
         var exhaust: Double = 0
         var target: Double = 0
         var water: Double = 0
-        var pressure: Double = 0
+        let pressure: Double = 0
         var status: Int = 0
         var powerLevel: Int = 1
         var flurFan: Int = 1
@@ -315,7 +315,7 @@ public class CloudService: ObservableObject {
         self.activeError = nil
         let base = self.baseURL
         
-        let result = try await Task.detached(priority: .userInitiated) { () -> (data: CloudStoveData?, rawJson: String?) in
+        let result = await Task.detached(priority: .userInitiated) { () -> (data: CloudStoveData?, rawJson: String?) in
             // Exact endpoints reverse-engineered from official Dielle app (com.ionicframework.dielle389999)
             let endpoints = [
                 "/Summary?ids=\(deviceKey)",

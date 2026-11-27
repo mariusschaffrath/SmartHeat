@@ -26,10 +26,15 @@
 ## 📝 2. Execution Log & Changelog
 
 - **2026-11-27:**
-  - **iOS 27 SDK & Modern Runtime Verification:** Vollständige Überprüfung und Zertifizierung für iOS 27 (Xcode 27.2 SDK, Destination `iPhone 17`, `OS:27.0`).
-  - **Swift 6 Concurrency Optimierung:** Bereinigung von Sendable Closure Capture Warnungen in `StoveSocketService.swift` (`Task { @MainActor [weak self] in ... }`).
-  - **Asynchrone UserNotifications:** Migration von `NotificationManager.sendTestNotification` auf moderne async/await APIs (`try await UNUserNotificationCenter.current().add(request)`).
-  - **Asset Catalog Bereinigung:** Entfernung ungenutzter Duplikate in `AppIcon.appiconset`, verifiziert für Light-, Dark- und Tinted-Icon-Modi.
+  - **Zero-Warning & Zero-Issue Gate (27/27 Issues behoben):**
+    - `Info.plist`: Entfernung des unter iOS 26+ deprecated Keys `UIRequiresFullScreen` (behebt 3 Target-Warnungen).
+    - `Charts`: Migration von deprecated `proxy.plotAreaFrame` auf modernes `proxy.plotFrame` in `RoomTempDetailView` und `ExhaustTempDetailView`.
+    - `SwiftUI`: Aktualisierung von deprecated `.onChange(of:perform:)` auf die 2-Parameter-Syntax `.onChange(of: scenePhase) { _, newPhase in` in `ContentView`.
+    - `AppIntents`: Modernisierung von `requestConfirmation` auf `try await requestConfirmation(dialog:)` in `StoveIntents`.
+    - `Swift 6 Actor Isolation`: DTOs & Models (`CloudStoveData`, `StoveActivityAttributes`, `SafeContinuation`) als `nonisolated` deklariert, um Actor-Isolation-Konflikte bei `-default-isolation=MainActor` und `Task.detached` vollständig aufzulösen.
+    - `UDPDiscoveryService`: Unbenutzte Closures bereinigt und Concurrency Captures (`[weak self]`) abgesichert.
+    - `Asset Catalog`: Verwaiste Bild-Assets in `AppIcon.appiconset` entfernt.
+  - **Xcode Analyze & Build-Status:** 0 Fehler, 0 Warnungen über alle Targets hinweg (`SmartHeat`, `SmartHeatTests`, `SmartHeatUITests`).
   - **Test-Suite Status:** 100% grün auf iOS 27.0 (33/33 Unit-/Integrationstests & 3/3 UI-Stresstests).
 
 - **2026-11-26:**

@@ -293,7 +293,8 @@ public struct ExhaustTempDetailView: View {
                         .gesture(
                             DragGesture(minimumDistance: 0)
                                 .onChanged { value in
-                                    let originX = geometry[proxy.plotAreaFrame].origin.x
+                                    guard let plotFrame = proxy.plotFrame else { return }
+                                    let originX = geometry[plotFrame].origin.x
                                     let xPos = value.location.x - originX
                                     if let date: Date = proxy.value(atX: xPos) {
                                         selectedPoint = displayedPoints.min(by: {

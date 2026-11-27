@@ -204,7 +204,7 @@ public struct TurnOffStoveIntent: AppIntent {
         }
         
         // Hürde 5.1: Sicherheitsabfrage vor Abschaltung
-        try await requestConfirmation(result: .result(dialog: "Möchtest du den Pelletofen wirklich ausschalten?"))
+        try await requestConfirmation(dialog: "Möchtest du den Pelletofen wirklich ausschalten?")
         
         do {
             try await CloudService.shared.sendCommand(deviceKey: deviceKey, token: token, command: .turnOff)
